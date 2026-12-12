@@ -1,0 +1,365 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Benchmark</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the script at about 2.5 words per second plus a settled hold. Lengthen a beat
+// here; the extra time becomes a hold at its end. To cut a beat, comment out its line.
+const BEATS = [
+    { id: "task",       duration: 9.5,  label: "the task" },
+    { id: "side",       duration: 16,   label: "one read, two lenses" },
+    { id: "bars",       duration: 13.5, label: "ten items" },
+    { id: "judge",      duration: 16,   label: "the bench's judge" },
+    { id: "hypothesis", duration: 12.5, label: "untested hypothesis" },
+];
+// Cue times in seconds from the start of each beat. Beat code reads its times only from here.
+const CUES = {
+    task:       { "prompt-in": 0.6, translation: 1.6, answer: 2.2, needs: 3.6, "meaning-pill": 5.4, "language-pill": 6.8 },
+    side:       { "prompt-up": 0, "jlens-in": 0.7, "jlens-meaning": 2.0, "jlens-language": 5.5, "neuj-in": 7.6, "neuj-language": 8.4, "neuj-meaning": 9.2 },
+    bars:       { "bars-in": 0.3, "meaning-fill": 1.8, footnote: 3.0, "language-fill": 3.8, "also-names": 7.2, verdict: 9.0 },
+    judge:      { "title-in": 0.3, neuj: 1.6, jlens: 3.6, gap: 5.4, picked: 6.0, language: 6.8, "too-easily": 8.4,
+                  pruning: 12.2, footnote: 13.0 },
+    hypothesis: { "pill-in": 0.3, "jlens-in": 0.8, "neuj-in": 1.2, "neuj-caption": 2.8, "jlens-caption": 6.4, control: 7.6 },
+};
+const { colors, fonts, card, pill, bar, text, progress, lerp, easeInOut } = KIT;
+const { strip, checkMark, unitCard, tokenRow, promptRow, promptRowWidth } = KIT.assets;
+
+// ---- Data, all from briefs/05-benchmark.md ----
+const PROMPT = ["Das", "Gegenteil", "von", "\"", "oben", "\"", "ist", "\""];
+const ANSWER = "unten";
+const JLENS_TOKENS = ["below", "下方", "下面", "底部", "bottom", "向下", "_bottom", ".bottom", "unten", "下面是"];
+const NEUJ_GERMAN = "fires on German function words and word fragments before a noun";
+const NEUJ_BELOW = "fires on directional position words: above, below, upper, lower, bottom";
+// Items out of 10, the bench's automatic checks
+const SCORES = {
+    meaning: { jlens: 10, neuj: 10 },
+    language: { jlens: 3, neuj: 10 },   // runs/prose-local/RESULTS.md (the bench's own language leg)
+};
+
+// The bench's pinned Opus 5.5 judge on the same 10 items, NeurJ with the firing check (runs/prose-local/RESULTS.md).
+// NeurJ's labels are scored as sentences (prose1), like the bench's other sentence readers; as single words
+// (tokens10, runs/gated-local) the judge's half-label quotes were not found and NeurJ scored 0/10.
+const JUDGE_SCORES = [
+    { key: "neuj", name: "NeurJ", score: "8/10", color: "accent", x: 620 },
+    { key: "jlens", name: "J-lens", score: "3/10", color: "second", x: 1300 },
+];
+const JUDGE_ROWS = [
+    { key: "picked", label: "right answer picked", neuj: "8", jlens: "7" },
+    { key: "language", label: "names the language", neuj: "10", jlens: "3" },
+];
+
+// ---- Layout ----
+const PROMPT_SIZE = 40;
+const PROMPT_Y_TASK = 330;
+const PROMPT_Y_TOP = 122;
+const ANSWER_SIZE = 56;
+const PILL_SIZE = 34;
+const ROW_MEANING = 715;
+const ROW_LANGUAGE = 815;
+const PANEL_Y = 268;
+const PANEL_H = 366;
+const PANEL_W = 860;
+const JLENS_X = 80;
+const NEUJ_X = 980;
+const MARK_JLENS = JLENS_X + PANEL_W / 2;
+const MARK_NEUJ = NEUJ_X + PANEL_W / 2;
+const CARD_SIZE = 28;
+const CARD_CHARS = 36;
+const FADE = 0.5;
+
+let measuring = null;
+/** Width of a line of text as drawn, for placing a second text call or an underline beside it. */
+function measure(value, size, weight = 500, font = fonts.sans) {
+    measuring ??= document.createElement("canvas").getContext("2d");
+    measuring.font = `${weight} ${size}px ${font}`;
+    return measuring.measureText(value).width;
+}
+
+/** The previous beat's settled frame, fading out over the first `FADE` seconds of this beat. */
+function carryOver(time, context) {
+    const amount = progress(time, 0, FADE, easeInOut);
+    const prev = context.previousBeat;
+    if (!prev || amount >= 1 || !draw[prev.id]) {
+        return "";
+    }
+    const { svg } = draw[prev.id](prev.duration, { ...context, previousBeat: null });
+    return `<g opacity="${1 - amount}">${svg}</g>`;
+}
+
+/** The German prompt, an arrow, and the model's answer, centred; `y` is the top of the prompt row. */
+function promptBlock(options) {
+    const { y, reveal = 1, answer = 1 } = options;
+    const promptWidth = promptRowWidth({ tokens: PROMPT, size: PROMPT_SIZE });
+    const answerWidth = measure(ANSWER, ANSWER_SIZE, 700);
+    const arrowGap = 26;
+    const arrowLen = 96;
+    const answerGap = 24;
+    const total = promptWidth + arrowGap + arrowLen + answerGap + answerWidth;
+    const x0 = 960 - total / 2;
+    const mid = y + PROMPT_SIZE * 0.85;
+    let svg = promptRow({ x: x0, y, tokens: PROMPT, size: PROMPT_SIZE, marks: { 7: "accent" }, reveal });
+    if (answer > 0) {
+        const ax = x0 + promptWidth + arrowGap;
+        svg += `<line x1="${ax}" y1="${mid}" x2="${ax + arrowLen * answer}" y2="${mid}" stroke="${colors.text}" `
+            + `stroke-width="3" ${answer >= 0.999 ? 'marker-end="url(#nj-arrow)"' : ""}/>`;
+        svg += text({ x: ax + arrowLen + answerGap, y: mid + ANSWER_SIZE * 0.35, text: ANSWER, size: ANSWER_SIZE,
+            weight: 700, opacity: progress(answer, 0.6, 0.4) });
+    }
+    return { svg, centre: x0 + promptWidth / 2 };
+}
+
+/** The two requirement pills, centred, one per row. */
+function requirements(meaning, language) {
+    let svg = "";
+    const height = PILL_SIZE * 1.8;
+    svg += pill({ x: 960, y: ROW_MEANING - height / 2, text: "meaning: down", size: PILL_SIZE, anchor: "middle",
+        fill: colors.surface, borderColor: colors.border, opacity: meaning });
+    svg += pill({ x: 960, y: ROW_LANGUAGE - height / 2, text: "language: German", size: PILL_SIZE, anchor: "middle",
+        fill: colors.surface, borderColor: colors.border, opacity: language });
+    return svg;
+}
+
+/** An accent underline drawn under one word of a unit card's label row. */
+function underline(cardX, cardY, row, before, word, amount) {
+    if (amount <= 0) {
+        return "";
+    }
+    const x = cardX + 116 + measure(before, CARD_SIZE);
+    const w = measure(word, CARD_SIZE);
+    const y = cardY + 28 + CARD_SIZE * 0.75 + row * (CARD_SIZE + 8) + 8;
+    return `<line x1="${x}" y1="${y}" x2="${x + w * amount}" y2="${y}" stroke="${colors.accent}" stroke-width="4" `
+        + `stroke-linecap="round"/>`;
+}
+
+/**
+ * The clip's beats, by id. Each is called with the seconds since its beat began and a context, and returns the frame.
+ */
+const draw = {
+    // "WorkspaceBench tests prompts like this one: a lens passes only if it shows the meaning and names the
+    // language."
+    task(time) {
+        const cues = CUES.task;
+        let svg = text({ x: 960, y: 215, text: "WorkspaceBench", size: 64, weight: 700, anchor: "middle" });
+        const block = promptBlock({
+            y: PROMPT_Y_TASK,
+            reveal: progress(time, cues["prompt-in"], 1.0, (x) => x),
+            answer: progress(time, cues.answer, 0.7, easeInOut),
+        });
+        svg += block.svg;
+        svg += text({ x: block.centre, y: PROMPT_Y_TASK + 125, text: "‘the opposite of up’, in German", size: 30,
+            color: colors.dim, anchor: "middle", opacity: progress(time, cues.translation, 0.6) });
+        svg += text({ x: 960, y: 640, text: "to pass, a lens needs both", size: 30, color: colors.dim,
+            anchor: "middle", opacity: progress(time, cues.needs, 0.6) });
+        svg += requirements(progress(time, cues["meaning-pill"], 0.6), progress(time, cues["language-pill"], 0.6));
+        return { svg };
+    },
+
+    // "The Jacobian lens shows 'below' in three languages, and says German only early in the prompt, never at the
+    // answer. NeurJ's labels say it, because a label describes where a neuron fires, not what comes next."
+    // (J-lens top-10 has ' Deutsch' at layers 12 and 22 on 'ente' inside "Gegenteil", and nowhere else on this item.)
+    side(time) {
+        const cues = CUES.side;
+        const up = progress(time, cues["prompt-up"], 0.8, easeInOut);
+        const leave = 1 - progress(time, cues["prompt-up"], 0.45);
+        let svg = text({ x: 960, y: 215, text: "WorkspaceBench", size: 64, weight: 700, anchor: "middle",
+            opacity: leave });
+        const block = promptBlock({ y: lerp(PROMPT_Y_TASK, PROMPT_Y_TOP, up) });
+        svg += block.svg;
+        svg += text({ x: block.centre, y: PROMPT_Y_TASK + 125, text: "‘the opposite of up’, in German", size: 30,
+            color: colors.dim, anchor: "middle", opacity: leave });
+        svg += text({ x: 960, y: 640, text: "to pass, a lens needs both", size: 30, color: colors.dim,
+            anchor: "middle", opacity: leave });
+        svg += text({ x: 960, y: 240, text: "same read: layer 30, final quote", size: 28, color: colors.dim,
+            anchor: "middle", opacity: progress(time, cues["jlens-in"], 0.6) });
+
+        // J-lens panel
+        const jIn = progress(time, cues["jlens-in"], 0.6);
+        svg += card({ x: JLENS_X, y: PANEL_Y, width: PANEL_W, height: PANEL_H, opacity: jIn,
+            content: text({ x: JLENS_X + 36, y: PANEL_Y + 62, text: "J-lens", size: 40, weight: 700,
+                color: colors.second }) });
+        svg += tokenRow({ x: JLENS_X + 36, y: PANEL_Y + 150, tokens: JLENS_TOKENS, size: 34, maxWidth: PANEL_W - 72,
+            reveal: progress(time, cues["jlens-in"] + 0.2, 1.0, (x) => x), opacity: jIn });
+
+        // NeurJ panel
+        const nIn = progress(time, cues["neuj-in"], 0.6);
+        svg += card({ x: NEUJ_X, y: PANEL_Y, width: PANEL_W, height: PANEL_H, opacity: nIn,
+            content: text({ x: NEUJ_X + 36, y: PANEL_Y + 62, text: "NeurJ", size: 40, weight: 700,
+                color: colors.accent }) });
+        const cardX = NEUJ_X + 24;
+        const cardW = PANEL_W - 48;
+        const card1Y = PANEL_Y + 96;
+        const card2Y = card1Y + 40 + 2 * (CARD_SIZE + 8) + 16;
+        const lang = progress(time, cues["neuj-language"], 0.6, easeInOut);
+        const mean = progress(time, cues["neuj-meaning"], 0.6, easeInOut);
+        const c1 = progress(time, cues["neuj-in"] + 0.2, 0.5);
+        const c2 = progress(time, cues["neuj-in"] + 0.4, 0.5);
+        svg += unitCard({ x: cardX, y: lerp(card1Y + 20, card1Y, c1), width: cardW, layer: "L30", label: NEUJ_GERMAN,
+            state: "forecast", size: CARD_SIZE, maxChars: CARD_CHARS, highlight: lang, opacity: c1 });
+        svg += unitCard({ x: cardX, y: lerp(card2Y + 20, card2Y, c2), width: cardW, layer: "L30", label: NEUJ_BELOW,
+            state: "forecast", size: CARD_SIZE, maxChars: CARD_CHARS, highlight: mean, opacity: c2 });
+        svg += underline(cardX, card1Y, 0, "fires on ", "German", lang);
+        svg += underline(cardX, card2Y, 1, "above, ", "below", mean);
+
+        // Requirements, ticked off per lens
+        svg += requirements(1, 1);
+        svg += checkMark({ x: MARK_JLENS, y: ROW_MEANING, kind: "yes", size: 56,
+            opacity: progress(time, cues["jlens-meaning"], 0.5) });
+        const jNo = progress(time, cues["jlens-language"], 0.5);
+        svg += checkMark({ x: MARK_JLENS, y: ROW_LANGUAGE, kind: "no", size: 56, opacity: jNo });
+        svg += text({ x: MARK_JLENS - 44, y: ROW_LANGUAGE + 10, text: "not at the answer", size: 28, color: colors.dim,
+            anchor: "end", opacity: jNo });
+        svg += checkMark({ x: MARK_NEUJ, y: ROW_LANGUAGE, kind: "yes", size: 56, opacity: progress(lang, 0.3, 0.5) });
+        svg += checkMark({ x: MARK_NEUJ, y: ROW_MEANING, kind: "yes", size: 56, opacity: progress(mean, 0.3, 0.5) });
+        return { svg };
+    },
+
+    // "On the automatic checks, both show the meaning; NeurJ names the language ten times to three, but it names
+    // others too. A win for the labels, not the transport."
+    bars(time, context) {
+        const cues = CUES.bars;
+        let svg = carryOver(time, context);
+        const barX = 440;
+        const barW = 1040;
+        const barH = 44;
+        const scaleIn = progress(time, cues["bars-in"], 0.6);
+        // One 0-10 scale for every bar
+        for (const [value, label] of [[0, "0"], [5, "5"], [10, "10"]]) {
+            const x = barX + (barW * value) / 10;
+            svg += `<line x1="${x}" y1="245" x2="${x}" y2="612" stroke="${colors.faint}" stroke-width="2" `
+                + `opacity="${scaleIn}"/>`;
+            svg += text({ x, y: 650, text: label, size: 26, color: colors.dim, anchor: "middle", font: fonts.mono,
+                opacity: scaleIn });
+        }
+        const groups = [
+            { key: "meaning", title: "shows the meaning", note: "automatic check", y: 225, cue: cues["meaning-fill"] },
+            { key: "language", title: "names the language", y: 465, cue: cues["language-fill"] },
+        ];
+        for (const group of groups) {
+            svg += text({ x: barX, y: group.y, text: group.title, size: 40, weight: 700, opacity: scaleIn });
+            if (group.note) {
+                svg += text({ x: barX + measure(group.title, 40, 700) + 20, y: group.y, text: `(${group.note})`,
+                    size: 30, color: colors.dim, opacity: scaleIn });
+            }
+            const rows = [
+                { lens: "jlens", name: "J-lens", color: colors.second, y: group.y + 30, delay: 0 },
+                { lens: "neuj", name: "NeurJ", color: colors.accent, y: group.y + 90, delay: 0.25 },
+            ];
+            for (const row of rows) {
+                const score = SCORES[group.key][row.lens];
+                const fill = progress(time, group.cue + row.delay, 0.8, easeInOut);
+                svg += text({ x: barX - 30, y: row.y + barH / 2 + 10, text: row.name, size: 30, weight: 600,
+                    anchor: "end", opacity: scaleIn });
+                svg += bar({ x: barX, y: row.y, width: barW, height: barH, value: (score / 10) * fill,
+                    color: row.color, opacity: scaleIn });
+                svg += text({ x: barX + barW + 30, y: row.y + barH / 2 + 13, text: `${Math.round(score * fill)}/10`,
+                    size: 38, weight: 700, font: fonts.mono, color: row.color, opacity: progress(fill, 0.01, 0.2) });
+            }
+        }
+        // The language check passes if any one line names the language, and NeurJ names others too
+        // (de-place-up-down, gated NeurJ, 121 reads: German 95, Chinese 74, Spanish 60, French 50)
+        svg += text({ x: barX, y: 700, size: 30, color: colors.dim, opacity: progress(time, cues["also-names"], 0.6),
+            text: "NeurJ names other languages too: here Chinese, Spanish, French…; German most often" });
+        const verdict = progress(time, cues.verdict, 0.6);
+        svg += pill({ x: 960, y: lerp(762, 752, verdict), text: "a label win, not a transport win", size: 36,
+            anchor: "middle", opacity: verdict });
+        const foot = progress(time, cues.footnote, 0.6);
+        svg += text({ x: 960, y: 872, text: "10 items · the bench's automatic checks, not its judge", size: 26,
+            color: colors.dim, anchor: "middle", opacity: foot });
+        svg += text({ x: 960, y: 910,
+            text: "the language check passes if any one line names the language · NeurJ with the firing check", size: 26,
+            color: colors.dim, anchor: "middle", opacity: foot });
+        return { svg };
+    },
+
+    // "On the bench's judge, NeurJ passes eight of ten, the Jacobian lens three. But the gap is the language check,
+    // which NeurJ passes too easily: it names wrong languages too. Pruning by graph might help."
+    judge(time, context) {
+        const cues = CUES.judge;
+        let svg = carryOver(time, context);
+
+        // Row 1: the two scores
+        svg += text({ x: 960, y: 140, text: "the bench's LLM judge, same 10 items", size: 32, color: colors.dim,
+            anchor: "middle", opacity: progress(time, cues["title-in"], 0.6) });
+        for (const s of JUDGE_SCORES) {
+            const o = progress(time, cues[s.key], 0.6);
+            svg += text({ x: s.x, y: 220, text: s.name, size: 40, weight: 700, anchor: "middle", opacity: o,
+                color: colors[s.color] });
+            svg += text({ x: s.x, y: 345, text: s.score, size: 110, weight: 700, font: fonts.mono, anchor: "middle",
+                opacity: o, color: colors[s.color] });
+        }
+
+        // Row 2: where the gap comes from
+        const gap = progress(time, cues.gap, 0.6);
+        svg += text({ x: 960, y: 480, text: "The gap is the language check", size: 44, weight: 700, anchor: "middle",
+            opacity: gap });
+        const labelX = 1060;
+        svg += text({ x: 1200, y: 545, text: "NeurJ", size: 28, weight: 600, color: colors.accent, anchor: "middle",
+            opacity: gap });
+        svg += text({ x: 1380, y: 545, text: "J-lens", size: 28, weight: 600, color: colors.second, anchor: "middle",
+            opacity: gap });
+        JUDGE_ROWS.forEach((row, i) => {
+            const o = progress(time, cues[row.key], 0.6);
+            const y = 610 + i * 64;
+            svg += text({ x: labelX, y, text: row.label, size: 34, anchor: "end", opacity: o });
+            svg += text({ x: 1200, y, text: row.neuj, size: 40, weight: 700, font: fonts.mono, color: colors.accent,
+                anchor: "middle", opacity: o });
+            svg += text({ x: 1380, y, text: row.jlens, size: 40, weight: 700, font: fonts.mono, color: colors.second,
+                anchor: "middle", opacity: o });
+        });
+        svg += text({ x: 960, y: 770, size: 32, anchor: "middle", opacity: progress(time, cues["too-easily"], 0.6),
+            text: "NeurJ passes it too easily: 7–8 wrong languages pass too, per item" });
+        const prune = progress(time, cues.pruning, 0.6);
+        svg += pill({ x: 960, y: 820 + (1 - prune) * 10, text: "graph pruning might help · untested", size: 32,
+            anchor: "middle", fill: colors.background, borderColor: colors.accent, opacity: prune });
+
+        const foot = progress(time, cues.footnote, 0.6);
+        svg += text({ x: 960, y: 972, size: 26, color: colors.dim, anchor: "middle", opacity: foot,
+            text: "NeurJ with the firing check · pinned Opus 5.5 judge · labels scored as sentences (as single words: 0/10)" });
+        return { svg };
+    },
+
+    // "Our untested hypothesis: stopping at each layer, NeurJ can see content the model uses and drops before the
+    // output. A truncated Jacobian lens is the control."
+    hypothesis(time, context) {
+        const cues = CUES.hypothesis;
+        let svg = carryOver(time, context);
+        const pillIn = progress(time, cues["pill-in"], 0.6);
+        svg += pill({ x: 960, y: 122, text: "HYPOTHESIS · untested", size: 32, anchor: "middle",
+            fill: colors.background, borderColor: colors.accent, opacity: pillIn });
+
+        const nameX = 234;
+        const stripX = nameX + 220;
+        const jY = 365;
+        const nY = 735;
+        const jIn = progress(time, cues["jlens-in"], 0.5);
+        svg += strip({ x: stripX, y: jY, mode: "jlens", caption: false, opacity: jIn,
+            arcs: progress(time, cues["jlens-in"] + 0.2, 0.8, easeInOut) });
+        svg += text({ x: nameX, y: jY + 40, text: "J-lens", size: 40, weight: 700, color: colors.second, opacity: jIn });
+        svg += text({ x: stripX, y: jY + 150, text: "sees only what survives to the output", size: 32,
+            opacity: progress(time, cues["jlens-caption"], 0.6) });
+
+        const nIn = progress(time, cues["neuj-in"], 0.5);
+        svg += strip({ x: stripX, y: nY, mode: "neuj", caption: false, opacity: nIn,
+            arcs: progress(time, cues["neuj-in"] + 0.2, 1.4, easeInOut) });
+        svg += text({ x: nameX, y: nY + 40, text: "NeurJ", size: 40, weight: 700, color: colors.accent, opacity: nIn });
+        svg += text({ x: stripX, y: nY + 150,
+            text: "stops at each layer: can see content used mid-network, then dropped", size: 32,
+            opacity: progress(time, cues["neuj-caption"], 0.6) });
+
+        const control = progress(time, cues.control, 0.6);
+        const lead = "Control: a truncated J-lens (the same transport to layer ℓ′, read in tokens).";
+        const tail = "Not run.";
+        const leadW = measure(lead, 28) + measure(" ", 28);
+        const tailW = measure(tail, 28, 700);
+        const cx = 960 - (leadW + tailW) / 2;
+        svg += text({ x: cx, y: 990, text: lead, size: 28, color: colors.dim, opacity: control });
+        svg += text({ x: cx + leadW, y: 990, text: tail, size: 28, weight: 700, opacity: control });
+        return { svg };
+    },
+};
+KIT.mount({ heading: "BENCHMARK · MULTILINGUAL_ST", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>

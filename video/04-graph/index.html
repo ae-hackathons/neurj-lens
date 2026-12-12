@@ -1,0 +1,634 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Wired into a graph</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the voiceover at about 2.5 words per second plus a settled hold.
+const BEATS = [
+    { id: "nodes", duration: 13, label: "units that fired" },
+    { id: "edges", duration: 13, label: "proposed edges" },
+    { id: "prune", duration: 12, label: "pruning, proposed" },
+    { id: "table", duration: 9, label: "what a graph needs" },
+    { id: "line", duration: 8, label: "" },
+];
+// Cue times in seconds from the start of each beat. Names starting with `_` are parameters, not cues.
+const CUES = {
+    nodes: { "plane-in": 0.2, opposition: 7.0, up: 8.3, below: 9.6, german: 10.4, "_stagger": 0.2 },
+    edges: { proposed: 0.2, "same-token": 0.4, "key-same": 1.0, "across-tokens": 7.0, "key-across": 7.3,
+        "_edge-gap": 0.25 },
+    prune: { "wrong-in": 0.3, keep: 2.6, drop: 6.4, hypothesis: 8.8, "_stagger": 0.15, "_key-lead": 0.5 },
+    table: { "graph-out": 0.2, "row-nodes": 2.0, "row-edges": 4.4, "_cell-gap": 0.25 },
+    line: { "line-in": 0.2, "second-line": 3.0, footnote: 3.3, "_table-fade": 0.45 },
+};
+const { colors, fonts, text, pill, card, progress, clamp, mix, easeInOut } = KIT;
+const { promptRow, promptRowWidth, checkMark } = KIT.assets;
+
+// ---- Data (brief 04-graph; runs/gated-local, item de-place-up-down, GatedFit arm) ----
+
+/** The prompt's 11 tokens, one column each: positions 3 ('il'), 7 ('en') and 10 (the final quote) hold nodes. */
+const TOKENS = ["Das", "Geg", "ente", "il", "von", "\"", "ob", "en", "\"", "ist", "\""];
+const IL = 3;
+const EN = 7;
+const LAST = 10;
+/**
+ * Units that some read's NeurJ forecast named and that fired at that token; × is activation / catalog top-0.1%
+ * threshold. `group` is the cue each comes in on; the "wrong" pair only arrives in the prune beat.
+ */
+const NODES = [
+    { id: "a", col: IL, layer: 20, label: "contrast and opposition", act: "7.2", group: "opposition" },
+    { id: "b", col: IL, layer: 24, label: "opposite, reverse, inverse", act: "6.7", group: "opposition" },
+    { id: "c", col: EN, layer: 18, label: "height, up/down motion", act: "3.4", group: "up" },
+    { id: "d", col: EN, layer: 25, label: "upper or top boundaries", act: "5.2", group: "up" },
+    { id: "e", col: LAST, layer: 29, label: "top/bottom position words", act: "3.6", group: "below" },
+    { id: "f", col: LAST, layer: 31, label: "above, below, upper, lower", act: "19.0", group: "below" },
+    { id: "g", col: LAST, layer: 34, label: "'below' (下面, underneath)", act: "8.5", group: "below" },
+    { id: "h", col: LAST, layer: 35, label: "German function words", act: "9.1", group: "german" },
+    { id: "w1", col: LAST, layer: 30, label: "Spanish and French text", act: "15.8", group: "wrong" },
+    { id: "w2", col: LAST, layer: 35, label: "Polish and Slavic words", act: "4.0", group: "wrong" },
+];
+/** The column each group of nodes marks in the prompt. */
+const GROUP_COLUMN = { opposition: IL, up: EN, below: LAST };
+const TABLE_ROWS = [
+    { need: "nodes active on this prompt", neuj: "fired, measured", jlens: "only the forecast" },
+    { need: "edges", neuj: "the forecast, split by source", jlens: "nothing reads a token readout" },
+];
+
+// ---- Layout ----
+
+/** The token × depth plane: L35 at `top`, `perLayer` px per layer down to L18; columns `pitch` apart. */
+const PLANE = { left: 150, firstX: 212, pitch: 118, top: 240, perLayer: 41, tokenY: 978, tokenSize: 30 };
+const TICKS = [18, 22, 26, 30, 34];
+const layerY = (layer) => PLANE.top + (35 - layer) * PLANE.perLayer;
+const columnX = (index) => PLANE.firstX + index * PLANE.pitch;
+const PLANE_RIGHT = columnX(LAST) + 270;
+const NODE = { height: 36, size: 26, pad: 18, gap: 12 };
+const OUTPUT = { cy: 160, height: 66, size: 40 };
+const KEY = { x: 160, y: 104, height: 102 };
+
+let measuring = null;
+/** Width of a line of text in a font; the engine has loaded the fonts before any frame is drawn. */
+function measure(value, size, weight, font) {
+    measuring ??= document.createElement("canvas").getContext("2d");
+    measuring.font = `${weight} ${size}px ${font}`;
+    return measuring.measureText(String(value)).width;
+}
+
+/** A node's box centred at `cx`: its ends, centre line and the widths of its three text runs. */
+function boxAt(node, cx) {
+    const layer = `L${node.layer}`;
+    const act = `${node.act}×`;
+    const wl = measure(layer, NODE.size, 700, fonts.mono);
+    const wt = measure(node.label, NODE.size, 500, fonts.sans);
+    const wa = measure(act, NODE.size, 700, fonts.mono);
+    const width = NODE.pad + wl + NODE.gap + wt + NODE.gap + wa + NODE.pad;
+    const cy = layerY(node.layer);
+    return {
+        layer, act, wl, wt, wa, width, cx, cy,
+        x0: cx - width / 2, x1: cx + width / 2, top: cy - NODE.height / 2, bottom: cy + NODE.height / 2,
+    };
+}
+
+let layoutCache = null;
+/**
+ * Every node's box, the x of the final column's same-token chain, and the output's box. Nodes sit centred on their
+ * column, except the two that crowd the final column: L30 shifts right of the chain, and the second L35 takes a
+ * sub-column to the left of the first.
+ */
+function layout() {
+    if (layoutCache) {
+        return layoutCache;
+    }
+    const boxes = {};
+    for (const node of NODES) {
+        boxes[node.id] = boxAt(node, columnX(node.col));
+    }
+    const { e, f, g, h } = boxes;
+    const chainX = Math.max(e.x0, f.x0) + 22;
+    const byId = Object.fromEntries(NODES.map((node) => [node.id, node]));
+    boxes.w1 = boxAt(byId.w1, chainX + 28 + boxes.w1.width / 2);
+    boxes.w2 = boxAt(byId.w2, h.x0 - 26 - boxes.w2.width / 2);
+    // The output sits above and right of the final column; L35, L34 and L31 turn up into its bottom side by side,
+    // each entry at least 40 px past its node's end and 52 px from the next
+    const enter = [h.x1 + 40];
+    enter.push(Math.max(g.x1 + 40, enter[0] + 52));
+    enter.push(Math.max(f.x1 + 40, enter[1] + 52));
+    const width = Math.max(measure("unten", OUTPUT.size, 700, fonts.mono) + 64, enter[2] - enter[0] + 64);
+    const x0 = (enter[0] + enter[2]) / 2 - width / 2;
+    const out = {
+        width, cx: x0 + width / 2, cy: OUTPUT.cy, x0, x1: x0 + width, enter,
+        top: OUTPUT.cy - OUTPUT.height / 2, bottom: OUTPUT.cy + OUTPUT.height / 2,
+    };
+    layoutCache = { boxes, chainX, out };
+    return layoutCache;
+}
+
+// ---- Drawing: the plane, its nodes, the output ----
+
+/**
+ * Draws the plane's grid, layer ticks and the prompt as column labels.
+ *
+ * @param tokens - 0 to 1: how many tokens (and their column guides) have come in, in order.
+ * @param marks - Per column, 0 to 1: how much that token is marked in the accent.
+ * @returns SVG.
+ */
+function plane(tokens, marks) {
+    let svg = "";
+    for (const layer of TICKS) {
+        const y = layerY(layer);
+        svg += `<line x1="${PLANE.left}" y1="${y}" x2="${PLANE_RIGHT}" y2="${y}" stroke="${colors.faint}" `
+            + `stroke-width="2"/>`;
+        svg += text({ x: PLANE.left - 18, y: y + 9, text: `L${layer}`, size: 26, color: colors.dim, anchor: "end",
+            font: fonts.mono });
+    }
+    const shown = tokens * TOKENS.length;
+    const guideTop = layerY(35) - 26;
+    TOKENS.forEach((token, i) => {
+        const o = clamp(shown - i);
+        if (o <= 0) {
+            return;
+        }
+        const cx = columnX(i);
+        const width = promptRowWidth({ tokens: [token], size: PLANE.tokenSize });
+        // The column guide grows up from the token
+        const top = PLANE.tokenY - 8 - (PLANE.tokenY - 8 - guideTop) * easeInOut(o);
+        svg += `<line x1="${cx}" y1="${PLANE.tokenY - 8}" x2="${cx}" y2="${top}" stroke="${colors.faint}" `
+            + `stroke-width="2"/>`;
+        const m = marks[i] || 0;
+        if (m < 1) {
+            svg += promptRow({ x: cx - width / 2, y: PLANE.tokenY, tokens: [token], size: PLANE.tokenSize,
+                opacity: o * (1 - m) });
+        }
+        if (m > 0) {
+            svg += promptRow({ x: cx - width / 2, y: PLANE.tokenY, tokens: [token], size: PLANE.tokenSize,
+                marks: { 0: "accent" }, opacity: o * m });
+        }
+    });
+    return svg;
+}
+
+/** Every marked column, fully marked. */
+const ALL_MARKS = { [IL]: 1, [EN]: 1, [LAST]: 1 };
+
+/**
+ * Draws the model's output token, above and right of the final column.
+ *
+ * @param opacity - 0 to 1.
+ * @returns SVG.
+ */
+function output(opacity) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const b = layout().out;
+    let svg = text({ x: b.x0 - 18, y: b.cy + 9, text: "output", size: 26, color: colors.dim, anchor: "end",
+        opacity });
+    svg += card({ x: b.x0, y: b.top, width: b.width, height: OUTPUT.height, radius: 14, borderColor: colors.text,
+        opacity,
+        content: text({ x: b.cx, y: b.cy + OUTPUT.size * 0.36, text: "unten", size: OUTPUT.size, weight: 700,
+            anchor: "middle", font: fonts.mono }) });
+    return svg;
+}
+
+/**
+ * Draws one node: an accent-soft pill with the unit's layer, its short label and its × over threshold.
+ *
+ * @param id - A node id.
+ * @param amount - 0 to 1: the node's entrance (it fades in and settles upward).
+ * @param glow - 0 to 1: how much its border has brightened to the accent (it has a path to the output).
+ * @param fade - 1 to 0.3: its opacity once dropped.
+ * @returns SVG.
+ */
+function drawNode(id, amount, glow = 0, fade = 1) {
+    if (amount <= 0.001) {
+        return "";
+    }
+    const node = NODES.find((n) => n.id === id);
+    const b = layout().boxes[id];
+    const base = b.cy + NODE.size * 0.35;
+    let svg = `<g opacity="${amount * fade}" transform="translate(0 ${(1 - amount) * 14})">`;
+    svg += pill({ x: b.x0, y: b.top, width: b.width, height: NODE.height,
+        fill: mix(colors.accentSoft, colors.accent, 0.12 * glow),
+        borderColor: mix(colors.accentSoft, colors.accent, 0.45) });
+    if (glow > 0.001) {
+        svg += `<rect x="${b.x0}" y="${b.top}" width="${b.width}" height="${NODE.height}" rx="${NODE.height / 2}" `
+            + `fill="none" stroke="${colors.accent}" stroke-width="3" opacity="${glow}"/>`;
+    }
+    svg += text({ x: b.x0 + NODE.pad, y: base, text: b.layer, size: NODE.size, weight: 700, font: fonts.mono });
+    svg += text({ x: b.x0 + NODE.pad + b.wl + NODE.gap, y: base, text: node.label, size: NODE.size });
+    svg += text({ x: b.x1 - NODE.pad, y: base, text: b.act, size: NODE.size, weight: 700, font: fonts.mono,
+        anchor: "end" });
+    return svg + "</g>";
+}
+
+/** The eight nodes on a path to the output. */
+const KEPT = NODES.filter((n) => n.group !== "wrong").map((n) => n.id);
+
+/**
+ * Draws the eight nodes on a path to the output, each at its own entrance.
+ *
+ * @param amounts - Per node id, 0 to 1 (default 1).
+ * @param glow - 0 to 1: their brightening in the prune beat.
+ * @returns SVG.
+ */
+function nodes(amounts, glow = 0) {
+    return KEPT.map((id) => drawNode(id, amounts[id] ?? 1, glow)).join("");
+}
+
+/**
+ * Draws the two wrong-language nodes, and once dropped their "no path → drop" tags.
+ *
+ * @param amounts - `{ w1, w2 }`, 0 to 1: their entrances.
+ * @param drop - 0 to 1: their fade to 30% and their tags.
+ * @returns SVG.
+ */
+function wrongNodes(amounts, drop) {
+    const { w1, w2 } = layout().boxes;
+    const fade = 1 - 0.7 * drop;
+    let svg = drawNode("w1", amounts.w1, 0, fade) + drawNode("w2", amounts.w2, 0, fade);
+    const tag = { text: "no path → drop", size: 26, weight: 600, color: colors.dim, opacity: drop };
+    svg += text({ ...tag, x: w1.x1 + 14 + (1 - drop) * 10, y: w1.cy + 9 });
+    svg += text({ ...tag, x: w2.x0 - 14 - (1 - drop) * 10, y: w2.cy + 9, anchor: "end" });
+    return svg;
+}
+
+// ---- Drawing: proposed edges and their key ----
+
+const EDGE_STYLE = {
+    same: { color: colors.text, dash: "14 9" },
+    across: { color: colors.dim, dash: "4 9" },
+};
+
+function cubicAt(P, t) {
+    const u = 1 - t;
+    const a = u * u * u;
+    const b = 3 * u * u * t;
+    const c = 3 * u * t * t;
+    const d = t * t * t;
+    return {
+        x: a * P[0].x + b * P[1].x + c * P[2].x + d * P[3].x,
+        y: a * P[0].y + b * P[1].y + c * P[2].y + d * P[3].y,
+    };
+}
+
+function cubicSlope(P, t) {
+    const u = 1 - t;
+    return {
+        x: 3 * u * u * (P[1].x - P[0].x) + 6 * u * t * (P[2].x - P[1].x) + 3 * t * t * (P[3].x - P[2].x),
+        y: 3 * u * u * (P[1].y - P[0].y) + 6 * u * t * (P[2].y - P[1].y) + 3 * t * t * (P[3].y - P[2].y),
+    };
+}
+
+/**
+ * Draws a dashed edge along a cubic curve, drawn in from its start, with an arrowhead at its tip.
+ *
+ * @param P - The curve's four points.
+ * @param kind - "same" (same token) or "across" (across tokens).
+ * @param amount - 0 to 1: how much of the edge has drawn.
+ * @param glow - 0 to 1: how much it has thickened (its nodes are on a path to the output).
+ * @returns SVG.
+ */
+function edge(P, kind, amount, glow = 0) {
+    if (amount <= 0.001) {
+        return "";
+    }
+    const style = EDGE_STYLE[kind];
+    const steps = Math.max(2, Math.ceil(64 * amount));
+    const points = [];
+    for (let i = 0; i <= steps; i++) {
+        points.push(cubicAt(P, (amount * i) / steps));
+    }
+    const tip = points[points.length - 1];
+    let slope = cubicSlope(P, amount);
+    if (Math.hypot(slope.x, slope.y) < 1e-6) {
+        slope = { x: tip.x - points[0].x, y: tip.y - points[0].y };
+    }
+    const length = Math.hypot(slope.x, slope.y) || 1;
+    const ux = slope.x / length;
+    const uy = slope.y / length;
+    const head = 17 + 3 * glow;
+    // End the line under the arrowhead, so its tip stays sharp
+    points[points.length - 1] = { x: tip.x - ux * 8, y: tip.y - uy * 8 };
+    const d = points.map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const back = { x: tip.x - ux * head, y: tip.y - uy * head };
+    const wing = head * 0.48;
+    const left = `${(back.x - uy * wing).toFixed(1)},${(back.y + ux * wing).toFixed(1)}`;
+    const right = `${(back.x + uy * wing).toFixed(1)},${(back.y - ux * wing).toFixed(1)}`;
+    return `<path d="${d}" fill="none" stroke="${style.color}" stroke-width="${3 + 1.5 * glow}" `
+        + `stroke-linecap="round" stroke-dasharray="${style.dash}"/>`
+        + `<path d="M${tip.x.toFixed(1)},${tip.y.toFixed(1)} L${left} L${right} Z" fill="${style.color}" `
+        + `opacity="${clamp(amount * 5)}"/>`;
+}
+
+/**
+ * The proposed edges, in drawing order: the same-token edges left to right (each chain runs straight up its column,
+ * then L35, L34 and L31 turn into the output's bottom side by side), then the three across-token edges, which leave
+ * from the nodes' tops and arrive at L29's left end and bottom and at L31's left end.
+ *
+ * @returns An array of `{ kind, P }`.
+ */
+function edgeList() {
+    const { boxes, chainX, out } = layout();
+    const { a, b, c, d, e, f, g, h } = boxes;
+    const p = (x, y) => ({ x, y });
+    const up = (x, from, to) => [p(x, from), p(x, from - (from - to) / 3), p(x, to + (from - to) / 3), p(x, to)];
+    const into = (from, x) => [p(from.x1, from.cy), p(x, from.cy), p(x, from.cy), p(x, out.bottom + 1)];
+    return [
+        { kind: "same", P: up(a.cx, a.top, b.bottom + 1) },
+        { kind: "same", P: up(c.cx, c.top, d.bottom + 1) },
+        { kind: "same", P: up(chainX, e.top, f.bottom + 1) },
+        { kind: "same", P: up(chainX, f.top, g.bottom + 1) },
+        { kind: "same", P: into(f, out.enter[2]) },
+        { kind: "same", P: into(g, out.enter[1]) },
+        { kind: "same", P: into(h, out.enter[0]) },
+        { kind: "across", P: [p(b.x1 - 80, b.top), p(b.x1 - 80, e.cy + 60), p(e.x0 - 200, e.cy), p(e.x0 - 1, e.cy)] },
+        { kind: "across", P: [p(d.x1 - 70, d.top), p(d.x1 - 70, d.top - 70), p(e.x0 + 120, e.bottom + 60),
+            p(e.x0 + 120, e.bottom + 1)] },
+        { kind: "across", P: [p(d.x0 + 110, d.top), p(d.x0 + 110, f.cy + 40), p(f.x0 - 150, f.cy),
+            p(f.x0 - 1, f.cy)] },
+    ];
+}
+const SAME_COUNT = 7;
+
+/**
+ * Draws the edges: the same-token ones from `sameTime`, the across-token ones from `acrossTime`, each staggered.
+ *
+ * @param sameTime - Seconds since the same-token edges began drawing (negative before).
+ * @param acrossTime - Seconds since the across-token edges began drawing.
+ * @param gap - Seconds between one edge's start and the next.
+ * @param glow - 0 to 1: their thickening in the prune beat.
+ * @returns SVG.
+ */
+function edges(sameTime, acrossTime, gap, glow = 0) {
+    return edgeList().map((e, i) => {
+        const t = i < SAME_COUNT ? sameTime - i * gap : acrossTime - (i - SAME_COUNT) * gap;
+        return edge(e.P, e.kind, progress(t, 0, 0.7, easeInOut), glow);
+    }).join("");
+}
+
+/** A short sample of an edge style, for the key. */
+function sample(x, y, kind) {
+    return edge([{ x, y }, { x: x + 20, y }, { x: x + 40, y }, { x: x + 62, y }], kind, 1);
+}
+
+/**
+ * Draws the two-line key in a card at the top left.
+ *
+ * @param first - 0 to 1: the card's and first line's entrance.
+ * @param second - 0 to 1: the second line's entrance.
+ * @param opacity - The whole key's opacity (it gives way to the hypothesis pill).
+ * @returns SVG.
+ */
+function key(first, second, opacity = 1) {
+    if (first <= 0.001 || opacity <= 0.001) {
+        return "";
+    }
+    const lines = [
+        { kind: "same", term: "same token:", rest: "the forecast, split by source unit", o: first },
+        { kind: "across", term: "across tokens:", rest: "through attention, from this prompt's own gradients",
+            o: second },
+    ];
+    const size = 26;
+    const pad = 24;
+    const textX = KEY.x + pad + 62 + 18;
+    const widths = lines.map((l) => measure(l.term, size, 700, fonts.sans) + 10 + measure(l.rest, size, 500, fonts.sans));
+    const width = textX - KEY.x + Math.max(...widths) + pad;
+    let content = "";
+    lines.forEach((l, i) => {
+        const base = KEY.y + 42 + i * 40;
+        const termW = measure(l.term, size, 700, fonts.sans);
+        content += `<g opacity="${l.o}">`;
+        content += sample(KEY.x + pad, base - 9, l.kind);
+        content += text({ x: textX, y: base, text: l.term, size, weight: 700 });
+        content += text({ x: textX + termW + 10, y: base, text: l.rest, size, color: colors.dim });
+        content += "</g>";
+    });
+    return card({ x: KEY.x, y: KEY.y, width, height: KEY.height, radius: 18, opacity: first * opacity, content });
+}
+
+/**
+ * Draws the "proposed · not computed or tested" pill, right of the en column, below the final column.
+ *
+ * @param opacity - 0 to 1.
+ * @returns SVG.
+ */
+function proposed(opacity) {
+    return pill({ x: 1868, y: 612 + (1 - opacity) * 10, anchor: "end", text: "proposed · not computed or tested",
+        size: 28, fill: colors.surface, borderColor: colors.dim, opacity });
+}
+
+/**
+ * Draws the outlined "HYPOTHESIS · not computed" pill, top centre.
+ *
+ * @param opacity - 0 to 1.
+ * @returns SVG.
+ */
+function hypothesis(opacity) {
+    return pill({ x: 960, y: 112 + (1 - opacity) * 10, anchor: "middle", text: "HYPOTHESIS · not computed", size: 28,
+        fill: "none", borderColor: colors.text, opacity });
+}
+
+/** The whole graph as it stands at the end of the prune beat. */
+function fullGraph() {
+    return plane(1, ALL_MARKS) + output(1) + edges(99, 99, 0, 1) + nodes({}, 1)
+        + wrongNodes({ w1: 1, w2: 1 }, 1) + proposed(1) + hypothesis(1);
+}
+
+// ---- Drawing: the comparison table ----
+
+const TABLE = { top: 320, headSize: 40, needSize: 32, cellSize: 30, padX: 36, mark: 46, rowPitch: 160 };
+
+/** The table's columns and rows, measured. */
+function tableLayout() {
+    const needW = Math.max(...TABLE_ROWS.map((r) => measure(r.need, TABLE.needSize, 500, fonts.sans)),
+        measure("a graph needs", 30, 500, fonts.sans));
+    const cellW = (field, head) => Math.max(
+        ...TABLE_ROWS.map((r) => TABLE.mark + 18 + measure(r[field], TABLE.cellSize, 500, fonts.sans)),
+        measure(head, TABLE.headSize, 700, fonts.sans)) + 2 * TABLE.padX;
+    const neujW = cellW("neuj", "NeurJ units");
+    const jlensW = cellW("jlens", "J-lens tokens");
+    const total = needW + 56 + neujW + 28 + jlensW;
+    const left = 960 - total / 2;
+    const neujX = left + needW + 56;
+    const jlensX = neujX + neujW + 28;
+    const headBase = TABLE.top + 66;
+    const rowY = (i) => TABLE.top + 110 + 78 + i * TABLE.rowPitch;
+    const bottom = rowY(TABLE_ROWS.length - 1) + 80;
+    return { left, needW, neujX, neujW, jlensX, jlensW, headBase, rowY, bottom };
+}
+
+/**
+ * Draws one table cell: a check mark and its text, sliding in from the left.
+ *
+ * @returns SVG.
+ */
+function cell(x, y, kind, value, amount) {
+    if (amount <= 0.001) {
+        return "";
+    }
+    const dx = (1 - amount) * -14;
+    let svg = `<g opacity="${amount}" transform="translate(${dx} 0)">`;
+    svg += checkMark({ x: x + TABLE.mark / 2, y, kind, size: TABLE.mark });
+    svg += text({ x: x + TABLE.mark + 18, y: y + TABLE.cellSize * 0.35, text: value, size: TABLE.cellSize });
+    return svg + "</g>";
+}
+
+/**
+ * Draws the comparison: what a graph needs, NeurJ's units against J-lens's tokens.
+ *
+ * @param frame - 0 to 1: the cards and headers.
+ * @param rows - Per row, `{ label, neuj, jlens }`, each 0 to 1.
+ * @param opacity - The whole table's opacity.
+ * @returns SVG.
+ */
+function table(frame, rows, opacity) {
+    if (frame <= 0.001 || opacity <= 0.001) {
+        return "";
+    }
+    const t = tableLayout();
+    const height = t.bottom - TABLE.top;
+    let svg = `<g opacity="${opacity}">`;
+    svg += text({ x: t.left, y: t.headBase, text: "a graph needs", size: 30, color: colors.dim, opacity: frame });
+    const panel = (x, width, head, tone) => {
+        let content = text({ x: x + TABLE.padX, y: t.headBase, text: head, size: TABLE.headSize, weight: 700,
+            color: tone });
+        content += `<line x1="${x + TABLE.padX}" y1="${TABLE.top + 100}" x2="${x + width - TABLE.padX}" `
+            + `y2="${TABLE.top + 100}" stroke="${tone}" stroke-width="3"/>`;
+        for (let i = 0; i < TABLE_ROWS.length - 1; i++) {
+            const y = (t.rowY(i) + t.rowY(i + 1)) / 2;
+            content += `<line x1="${x + TABLE.padX}" y1="${y}" x2="${x + width - TABLE.padX}" y2="${y}" `
+                + `stroke="${colors.border}" stroke-width="2"/>`;
+        }
+        return card({ x, y: TABLE.top + (1 - frame) * 16, width, height, opacity: frame, content });
+    };
+    svg += panel(t.neujX, t.neujW, "NeurJ units", colors.accent);
+    svg += panel(t.jlensX, t.jlensW, "J-lens tokens", colors.second);
+    TABLE_ROWS.forEach((row, i) => {
+        const y = t.rowY(i);
+        const r = rows[i];
+        svg += text({ x: t.left, y: y + TABLE.needSize * 0.35, text: row.need, size: TABLE.needSize, opacity: r.label });
+        svg += cell(t.neujX + TABLE.padX, y, "yes", row.neuj, r.neuj);
+        svg += cell(t.jlensX + TABLE.padX, y, "no", row.jlens, r.jlens);
+    });
+    return svg + "</g>";
+}
+
+/** A table row's three entrances, staggered from its cue. */
+function rowAt(time, start, gap) {
+    return {
+        label: progress(time, start, 0.5),
+        neuj: progress(time, start + gap, 0.5),
+        jlens: progress(time, start + 2 * gap, 0.5),
+    };
+}
+
+const FULL_ROW = { label: 1, neuj: 1, jlens: 1 };
+
+// ---- Beats ----
+
+const draw = {
+    // "Because every line is a unit that really fired, lines at different tokens and layers become nodes:
+    // opposition on 'Gegenteil', up on 'oben', below and German right before 'unten'."
+    nodes(time) {
+        const cues = CUES.nodes;
+        const tokens = progress(time, cues["plane-in"], 1.4, (x) => x);
+        const marks = {};
+        for (const [group, col] of Object.entries(GROUP_COLUMN)) {
+            marks[col] = progress(time, cues[group], 0.5);
+        }
+        const amounts = {};
+        const seen = {};
+        for (const node of NODES) {
+            if (node.group === "wrong") {
+                continue;
+            }
+            const k = seen[node.group] ?? 0;
+            seen[node.group] = k + 1;
+            amounts[node.id] = progress(time, cues[node.group] + k * cues["_stagger"], 0.6);
+        }
+        let svg = plane(tokens, marks);
+        svg += output(progress(time, cues["plane-in"] + 1.3, 0.6));
+        svg += nodes(amounts);
+        return { svg };
+    },
+    // "Edges at the same token come from the forecast itself, split by which earlier unit wrote it. Edges across
+    // tokens run through attention and need this prompt's own gradients."
+    edges(time) {
+        const cues = CUES.edges;
+        let svg = plane(1, ALL_MARKS) + output(1);
+        svg += edges(time - cues["same-token"], time - cues["across-tokens"], cues["_edge-gap"]);
+        svg += nodes({});
+        svg += key(progress(time, cues["key-same"], 0.6), progress(time, cues["key-across"], 0.6));
+        svg += proposed(progress(time, cues.proposed, 0.6));
+        return { svg };
+    },
+    // "That's where a graph would help: keep only the units with a path to 'unten', and drop the Spanish and
+    // Polish ones. We haven't computed it yet."
+    prune(time) {
+        const cues = CUES.prune;
+        const glow = progress(time, cues.keep, 0.6, easeInOut);
+        const drop = progress(time, cues.drop, 0.6, easeInOut);
+        const keyOut = progress(time, cues.hypothesis - cues["_key-lead"], 0.4, easeInOut);
+        let svg = plane(1, ALL_MARKS) + output(1);
+        svg += edges(99, 99, 0, glow);
+        svg += nodes({}, glow);
+        svg += wrongNodes({
+            w1: progress(time, cues["wrong-in"], 0.6),
+            w2: progress(time, cues["wrong-in"] + cues["_stagger"], 0.6),
+        }, drop);
+        svg += key(1, 1, 1 - keyOut);
+        svg += proposed(1);
+        svg += hypothesis(progress(time, cues.hypothesis, 0.6));
+        return { svg };
+    },
+    // "Tokens can't do this: they have no activation mid-network, and nothing reads one token readout and writes
+    // another."
+    table(time) {
+        const cues = CUES.table;
+        const gap = cues["_cell-gap"];
+        const graphOut = progress(time, cues["graph-out"], 0.6, easeInOut);
+        let svg = "";
+        if (graphOut < 1) {
+            svg += `<g opacity="${1 - graphOut}">${fullGraph()}</g>`;
+        }
+        const rows = [
+            rowAt(time, cues["row-nodes"], gap),
+            rowAt(time, cues["row-edges"], gap),
+        ];
+        svg += table(progress(time, cues["graph-out"] + 0.4, 0.6), rows, 1);
+        return { svg };
+    },
+    // "A token lens can label a graph. It can't be one."
+    line(time) {
+        const cues = CUES.line;
+        // The table fades out first, so the sentence never sits on its text
+        const fade = progress(time, cues["line-in"], cues["_table-fade"], easeInOut);
+        let svg = table(1, [FULL_ROW, FULL_ROW], 1 - fade);
+        const first = progress(time, cues["line-in"] + cues["_table-fade"] * 0.7, 0.6);
+        const second = progress(time, cues["second-line"], 0.6);
+        const note = progress(time, cues.footnote, 0.6);
+        // "A token lens can label a graph.": "token lens" in J-lens's colour
+        const size = 64;
+        // SVG drops a run's edge spaces, so the runs are placed with the space's width between them
+        const runs = [["A", colors.text], ["token lens", colors.second], ["can label a graph.", colors.text]];
+        const space = measure(" ", size, 500, fonts.sans);
+        const widths = runs.map(([run]) => measure(run, size, 500, fonts.sans));
+        let x = 960 - (widths.reduce((a, b) => a + b, 0) + space * (runs.length - 1)) / 2;
+        const y1 = 480 - (1 - first) * 16;
+        runs.forEach(([run, color], i) => {
+            svg += text({ x, y: y1, text: run, size, color, opacity: first });
+            x += widths[i] + space;
+        });
+        svg += text({ x: 960, y: 630 - (1 - second) * 16, text: "It can't be one.", size: 104, weight: 700,
+            anchor: "middle", opacity: second });
+        svg += text({ x: 960, y: 760 - (1 - note) * 10, text: "the graph is proposed: no edge computed or tested yet",
+            size: 30, color: colors.dim, anchor: "middle", opacity: note });
+        return { svg };
+    },
+};
+
+KIT.mount({ heading: "WIRED INTO A GRAPH", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>

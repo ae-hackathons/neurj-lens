@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Readout pieces</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="assets.js"></script>
+<script>
+const BEATS = [
+    { id: "sheet", duration: 4, label: "unit cards, tokens, prompt, checks" },
+];
+const CUES = {
+    sheet: {},
+};
+const { unitCard, tokenRow, promptRow, checkMark } = KIT.assets;
+const { text, colors } = KIT;
+KIT.mount({
+    heading: "READOUT PIECES",
+    beats: BEATS,
+    cues: CUES,
+    draw: {
+        sheet(time) {
+            let svg = "";
+            svg += unitCard({ x: 100, y: 140, width: 820, layer: "L31", label: "fires on remote and distant; writes remote, distant, far away", state: "fired", act: 12.9 });
+            svg += unitCard({ x: 100, y: 290, width: 820, layer: "L32", label: "fires on Portuguese and Spanish words such as está, este, é", state: "silent", strike: 1 });
+            svg += unitCard({ x: 100, y: 440, width: 820, layer: "L30", label: "fires on Spanish and French text, mid-word in foreign-language prose", state: "forecast", highlight: 1 });
+            svg += text({ x: 100, y: 610, text: "unitCard: fired / silent (struck) / forecast (highlighted)", size: 26, color: colors.dim });
+            svg += tokenRow({ x: 1000, y: 150, tokens: ["远", " distancia", "遥远", { text: " distant", tone: "mark" }, "距离", { text: "____", tone: "faint" }], maxWidth: 820 });
+            svg += text({ x: 1000, y: 330, text: "tokenRow: plain / mark / faint", size: 26, color: colors.dim });
+            svg += promptRow({ x: 1000, y: 380, tokens: ["Lo", "contrario", "de", "\"", "cer", "ca", "\"", "es", "\""], marks: { 1: "second", 5: "accent", 8: "accent" } });
+            svg += text({ x: 1000, y: 490, text: "promptRow with marked positions", size: 26, color: colors.dim });
+            svg += checkMark({ x: 1040, y: 570, kind: "yes" });
+            svg += checkMark({ x: 1110, y: 570, kind: "no" });
+            svg += checkMark({ x: 1180, y: 570, kind: "ask" });
+            svg += text({ x: 1230, y: 580, text: "checkMark: yes / no / ask", size: 26, color: colors.dim });
+            return { svg };
+        },
+    },
+});
+</script>
+</body></html>

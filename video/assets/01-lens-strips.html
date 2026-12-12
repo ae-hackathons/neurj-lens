@@ -1,0 +1,32 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Lens strips</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="assets.js"></script>
+<script>
+const BEATS = [
+    { id: "sheet", duration: 4, label: "strip: J-lens and NeurJ, with checkpoints" },
+];
+const CUES = {
+    sheet: {},
+};
+const { strip } = KIT.assets;
+const { text, colors } = KIT;
+KIT.mount({
+    heading: "LENS STRIPS",
+    beats: BEATS,
+    cues: CUES,
+    draw: {
+        sheet(time) {
+            let svg = strip({ x: 200, y: 330, mode: "jlens", arcs: 1, checks: 1, checkKind: "ask" });
+            svg += text({ x: 200, y: 480, text: "strip, mode \"jlens\", checks: one, at the output", size: 26, color: colors.dim });
+            svg += strip({ x: 200, y: 780, mode: "neuj", arcs: 1, checks: 1, checkKind: "yes" });
+            svg += text({ x: 200, y: 1010, text: "strip, mode \"neuj\", checks: one per later layer", size: 26, color: colors.dim });
+            return { svg };
+        },
+    },
+});
+</script>
+</body></html>

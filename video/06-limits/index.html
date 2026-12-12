@@ -1,0 +1,511 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Conclusion and limits</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the script at about 2.5 words per second plus a settled hold.
+const BEATS = [
+    { id: "conclusion", duration: 11, label: "what NeurJ gives" },
+    { id: "relevance", duration: 22, label: "why it matters" },
+    { id: "limits", duration: 17, label: "limits" },
+    { id: "next", duration: 8.5, label: "next" },
+];
+// Cue times in seconds from the start of each beat. Entries starting with `_` are parameters, not cues.
+const CUES = {
+    conclusion: { "part-one": 1.0, "part-two": 6.4, "part-three": 8.5 },
+    relevance: { "title-in": 0.3, "card-rlir": 1.2, "rlir-neurj": 7.0, "card-aware": 11.8, "aware-neurj": 16.4,
+        untested: 18.8 },
+    limits: { "_title-in": 0.3, "card-labels": 1.9, "card-selection": 4.7, "card-edges": 7.9, "card-evidence": 11.4 },
+    next: { "cards-dim": 0.1, "next-in": 0.5, "sign-off": 3.4, "_line-stagger": 0.2 },
+};
+// The next-step line. It may change: the last beat wraps it to fit, whatever its length.
+const NEXT = "Next: test the graph by ablating its units, and solve unit selection before scoring the full benchmark.";
+
+const { colors, fonts, card, pill, text, progress, lerp, easeInOut } = KIT;
+const { checkMark } = KIT.assets;
+
+// ---- Layout ----
+
+/** The conclusion: an icon column and a text column; the subject above, three parts below. */
+const ICON_X = 350;
+const TEXT_X = 450;
+const SUBJECT_Y = 300;
+const ROW_Y = [440, 620, 800];
+const PART_SIZE = 56;
+const PARTS = [
+    "reads hidden states in the model's own units",
+    "checked against the run",
+    "wired into a graph",
+];
+
+/** The limitations: a heading over a 2 × 2 grid of cards. */
+const TITLE_Y = 266;
+const GRID_X = 120;
+const GRID_Y = 328;
+const CARD_W = 820;
+const CARD_H = 244;
+const GAP_X = 40;
+const GAP_Y = 36;
+const PAD = 44;
+const CARD_TITLE_SIZE = 36;
+const BODY_SIZE = 30;
+const BODY_LINE = 42;
+// Body text: `{…}` marks a number set in mono, in the text color; `\n` breaks the line.
+const LIMITS = [
+    {
+        title: "Only as good as its labels",
+        body: "Blind check AUROC {0.82}. Labels name categories:",
+        label: "classical composers (Beethoven, Mozart, Bach)",
+    },
+    {
+        title: "Choosing units to show is unsolved",
+        body: "About {1,800} units fire at every token;\ngeneric ones crowd the list.",
+    },
+    {
+        title: "The graph is a sketch",
+        body: "No edge computed, nothing tested. Cross-word edges need this prompt's own gradients.",
+    },
+    {
+        title: "Small evidence",
+        body: "{10} items from one benchmark task.\nJudge: NeurJ {8}, J-lens {3}.",
+    },
+];
+const CARD_CUES = ["card-labels", "card-selection", "card-edges", "card-evidence"];
+
+/** Why it matters: two proposed uses, each a need and what NeurJ would add. Keenan's slides: RL from Internal Rewards. */
+const RELEVANCE = [
+    {
+        title: "White-box RL (Keenan's RLIR)",
+        need: "Reward a model when its claims about its own internals check out.",
+        neurj: "Its readouts are such claims: did this unit fire, at this layer? Checkable at every layer, not only at the output.",
+        cue: "card-rlir",
+        neurjCue: "rlir-neurj",
+    },
+    {
+        title: "Eval and training awareness",
+        need: "A model may know it is being tested or trained, and not say so.",
+        neurj: "It could read that mid-network, and each line it shows can be checked against the run.",
+        cue: "card-aware",
+        neurjCue: "aware-neurj",
+    },
+];
+const REL_CARD_H = 430;
+
+/** The next step: a card of large text over the dimmed grid; the sign-off at the bottom right. */
+const NEXT_SIZE = 64;
+const NEXT_LINE = 84;
+const NEXT_MAX_WIDTH = 1360;
+const NEXT_PAD_X = 80;
+const NEXT_PAD_Y = 64;
+const GRID_DIM = 0.22;
+
+// ---- Text measuring and wrapping ----
+
+let measurer = null;
+
+/**
+ * Measures a string as drawn. The engine loads the style's fonts before it draws any frame.
+ *
+ * @param value - The string.
+ * @param size - Font size in pixels.
+ * @param weight - Font weight.
+ * @param font - Font stack.
+ * @returns The width in pixels.
+ */
+function measure(value, size, weight, font) {
+    measurer ??= document.createElement("canvas").getContext("2d");
+    measurer.font = `${weight} ${size}px ${font}`;
+    return measurer.measureText(value).width;
+}
+
+/** Escapes text for SVG markup. */
+function escapeXml(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+}
+
+/**
+ * Splits a paragraph into words, each a list of segments; `{…}` marks a mono segment.
+ *
+ * @param paragraph - The text.
+ * @returns The words.
+ */
+function richWords(paragraph) {
+    return paragraph.split(/\s+/).filter(Boolean).map((word) => {
+        const segments = [];
+        const pattern = /\{([^}]*)\}|([^{]+)/g;
+        let match;
+        while ((match = pattern.exec(word)) !== null) {
+            segments.push(match[1] !== undefined ? { text: match[1], mono: true } : { text: match[2], mono: false });
+        }
+        return segments;
+    });
+}
+
+/** Width of a rich word at a size. */
+function wordWidth(word, size) {
+    return word.reduce((sum, seg) => sum + measure(seg.text, size, 500, seg.mono ? fonts.mono : fonts.sans), 0);
+}
+
+/**
+ * Wraps a rich paragraph greedily to a width.
+ *
+ * @param paragraph - The text, with `{…}` for mono numbers.
+ * @param size - Font size.
+ * @param maxWidth - Line width.
+ * @returns Lines, each a list of words.
+ */
+function wrapRich(paragraph, size, maxWidth) {
+    const space = measure(" ", size, 500, fonts.sans);
+    const out = [];
+    for (const part of paragraph.split("\n")) {
+        let line = [];
+        let width = 0;
+        for (const word of richWords(part)) {
+            const w = wordWidth(word, size);
+            if (line.length && width + space + w > maxWidth) {
+                out.push(line);
+                line = [word];
+                width = w;
+            } else {
+                width += (line.length ? space : 0) + w;
+                line.push(word);
+            }
+        }
+        if (line.length) {
+            out.push(line);
+        }
+    }
+    return out;
+}
+
+/**
+ * Draws one line of rich text: sans in dim, mono numbers in the text color.
+ *
+ * @param options - `x`, `y` (baseline), `words`, `size`.
+ * @returns SVG.
+ */
+function richLine({ x, y, words, size }) {
+    let inner = "";
+    words.forEach((word, i) => {
+        word.forEach((seg, k) => {
+            const lead = i > 0 && k === 0 ? " " : "";
+            if (seg.mono) {
+                inner += escapeXml(lead)
+                    + `<tspan font-family="${fonts.mono}" fill="${colors.text}">${escapeXml(seg.text)}</tspan>`;
+            } else {
+                inner += escapeXml(lead + seg.text);
+            }
+        });
+    });
+    return `<text x="${x}" y="${y}" font-family="${fonts.sans}" font-size="${size}" font-weight="500" `
+        + `fill="${colors.dim}" xml:space="preserve">${inner}</text>`;
+}
+
+/**
+ * Wraps plain text to a width, then narrows the width as far as the line count allows, so the lines come out even.
+ *
+ * @param value - The text.
+ * @param size - Font size.
+ * @param weight - Font weight.
+ * @param maxWidth - The widest a line may be.
+ * @returns The lines.
+ */
+function wrapBalanced(value, size, weight, maxWidth) {
+    const words = value.split(/\s+/).filter(Boolean);
+    const greedy = (limit) => {
+        const out = [];
+        let line = "";
+        for (const word of words) {
+            const next = line ? `${line} ${word}` : word;
+            if (line && measure(next, size, weight, fonts.sans) > limit) {
+                out.push(line);
+                line = word;
+            } else {
+                line = next;
+            }
+        }
+        if (line) {
+            out.push(line);
+        }
+        return out;
+    };
+    const count = greedy(maxWidth).length;
+    let low = 0;
+    let high = maxWidth;
+    for (let i = 0; i < 24; i++) {
+        const mid = (low + high) / 2;
+        if (greedy(mid).length <= count) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    return greedy(high);
+}
+
+// ---- Drawings used only in this clip ----
+
+/**
+ * A small grid of neuron units, a few of them active: "the model's own units".
+ *
+ * @param options - `x`, `y` (centre), `opacity`.
+ * @returns SVG.
+ */
+function unitsGlyph({ x, y, opacity }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const active = new Set(["0,0", "1,2", "2,1"]);
+    let svg = `<g opacity="${opacity}">`;
+    for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 3; col++) {
+            const cx = x + (col - 1) * 30;
+            const cy = y + (row - 1) * 30;
+            const on = active.has(`${row},${col}`);
+            svg += `<circle cx="${cx}" cy="${cy}" r="11" fill="${on ? colors.accent : colors.accentSoft}" `
+                + `stroke="${colors.accent}" stroke-width="${on ? 0 : 2}"/>`;
+        }
+    }
+    return svg + "</g>";
+}
+
+/**
+ * A tiny three-node graph with dashed edges, in the accent: "wired into a graph".
+ *
+ * @param options - `x`, `y` (centre), `opacity`.
+ * @returns SVG.
+ */
+function graphGlyph({ x, y, opacity }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const nodes = [[x - 40, y + 26], [x, y - 30], [x + 40, y + 26]];
+    const edges = [[0, 1], [1, 2], [0, 2]];
+    let svg = `<g opacity="${opacity}">`;
+    for (const [a, b] of edges) {
+        svg += `<line x1="${nodes[a][0]}" y1="${nodes[a][1]}" x2="${nodes[b][0]}" y2="${nodes[b][1]}" `
+            + `stroke="${colors.accent}" stroke-width="4" stroke-dasharray="7 6" stroke-linecap="round"/>`;
+    }
+    for (const [nx, ny] of nodes) {
+        svg += `<circle cx="${nx}" cy="${ny}" r="13" fill="${colors.accent}" stroke="${colors.background}" `
+            + `stroke-width="3"/>`;
+    }
+    return svg + "</g>";
+}
+
+/**
+ * A connector from one row's icon down to the next, drawn as far as `amount`, with its head at the tip.
+ *
+ * @param options - `x`, `y1`, `y2`, `amount` (0 to 1), `opacity`.
+ * @returns SVG.
+ */
+function connector({ x, y1, y2, amount, opacity }) {
+    if (amount <= 0.001 || opacity <= 0.001) {
+        return "";
+    }
+    const tip = lerp(y1, y2, amount);
+    return `<g opacity="${opacity}"><line x1="${x}" y1="${y1}" x2="${x}" y2="${tip - 6}" stroke="${colors.dim}" `
+        + `stroke-width="3" stroke-linecap="round"/>`
+        + `<path d="M${x - 9},${tip - 12} L${x + 9},${tip - 12} L${x},${tip + 2} z" fill="${colors.dim}"/></g>`;
+}
+
+/** Scales SVG about a point. */
+function scaled(svg, x, y, s) {
+    return `<g transform="translate(${x} ${y}) scale(${s}) translate(${-x} ${-y})">${svg}</g>`;
+}
+
+/**
+ * The conclusion: "NeurJ", then its three parts, each with its icon, joined by connectors.
+ *
+ * @param options - `parts` (three entrance amounts, 0 to 1), `links` (two connector amounts), `opacity`, `dy`.
+ * @returns SVG.
+ */
+function statement({ parts, links, opacity = 1, dy = 0 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}" transform="translate(0 ${dy})">`;
+    svg += text({ x: TEXT_X, y: SUBJECT_Y, text: "NeurJ", size: 72, weight: 700, color: colors.accent });
+    links.forEach((amount, i) => {
+        svg += connector({ x: ICON_X, y1: ROW_Y[i] + 56, y2: ROW_Y[i + 1] - 54, amount, opacity: 1 });
+    });
+    const icons = [
+        (o) => unitsGlyph({ x: ICON_X, y: ROW_Y[0], opacity: o }),
+        (o) => checkMark({ x: ICON_X, y: ROW_Y[1], kind: "yes", size: 84, opacity: o }),
+        (o) => graphGlyph({ x: ICON_X, y: ROW_Y[2], opacity: o }),
+    ];
+    parts.forEach((amount, i) => {
+        if (amount <= 0.001) {
+            return;
+        }
+        svg += scaled(icons[i](amount), ICON_X, ROW_Y[i], lerp(0.6, 1, amount));
+        svg += text({ x: TEXT_X, y: ROW_Y[i] + PART_SIZE * 0.35 + 14 * (1 - amount), text: PARTS[i],
+            size: PART_SIZE, opacity: amount });
+    });
+    return svg + "</g>";
+}
+
+/**
+ * One limitation card: title, body (with mono numbers) and, for the first, the example label as a pill.
+ *
+ * @param options - `index` (0 to 3), `amount` (entrance, 0 to 1).
+ * @returns SVG.
+ */
+function limitCard({ index, amount }) {
+    if (amount <= 0.001) {
+        return "";
+    }
+    const item = LIMITS[index];
+    const x = GRID_X + (index % 2) * (CARD_W + GAP_X);
+    const y = GRID_Y + Math.floor(index / 2) * (CARD_H + GAP_Y) + 24 * (1 - amount);
+    let content = text({ x: x + PAD, y: y + PAD + 30, text: item.title, size: CARD_TITLE_SIZE, weight: 700 });
+    const rows = wrapRich(item.body, BODY_SIZE, CARD_W - 2 * PAD);
+    rows.forEach((words, i) => {
+        content += richLine({ x: x + PAD, y: y + PAD + 82 + i * BODY_LINE, words, size: BODY_SIZE });
+    });
+    if (item.label) {
+        content += pill({ x: x + PAD, y: y + PAD + 82 + (rows.length - 1) * BODY_LINE + 24, text: item.label,
+            size: 27, height: 50, fill: colors.accentSoft });
+    }
+    return card({ x, y, width: CARD_W, height: CARD_H, content, opacity: amount });
+}
+
+/**
+ * The "Limitations" heading and the cards that have arrived.
+ *
+ * @param options - `title` (entrance, 0 to 1), `cards` (four entrance amounts).
+ * @returns SVG.
+ */
+function limitsGrid({ title, cards }) {
+    let svg = text({ x: GRID_X, y: TITLE_Y + 14 * (1 - title), text: "Limitations", size: 60, weight: 700,
+        opacity: title });
+    cards.forEach((amount, index) => {
+        svg += limitCard({ index, amount });
+    });
+    return svg;
+}
+
+/**
+ * The "Why it matters" heading, two cards, and the untested pill.
+ *
+ * @param options - `title`, `cards` (two entrance amounts), `neurj` (two amounts for each card's NeurJ part),
+ *     `untested` (0 to 1), and `opacity`.
+ * @returns SVG.
+ */
+function relevanceView({ title, cards, neurj, untested, opacity = 1 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}">`;
+    svg += text({ x: GRID_X, y: TITLE_Y + 14 * (1 - title), text: "Why it matters", size: 60, weight: 700,
+        opacity: title });
+    RELEVANCE.forEach((item, i) => {
+        const amount = cards[i];
+        if (amount <= 0.001) {
+            return;
+        }
+        const x = GRID_X + i * (CARD_W + GAP_X);
+        const y = GRID_Y + 24 * (1 - amount);
+        let content = text({ x: x + PAD, y: y + PAD + 30, text: item.title, size: CARD_TITLE_SIZE, weight: 700 });
+        const needRows = wrapRich(item.need, BODY_SIZE, CARD_W - 2 * PAD);
+        needRows.forEach((words, r) => {
+            content += richLine({ x: x + PAD, y: y + PAD + 82 + r * BODY_LINE, words, size: BODY_SIZE });
+        });
+        const top = y + PAD + 82 + needRows.length * BODY_LINE + 34;
+        const n = neurj[i];
+        content += `<g opacity="${n}">`;
+        content += text({ x: x + PAD, y: top, text: "NeurJ", size: 30, weight: 700, color: colors.accent });
+        wrapRich(item.neurj, BODY_SIZE, CARD_W - 2 * PAD).forEach((words, r) => {
+            content += richLine({ x: x + PAD, y: top + 46 + r * BODY_LINE, words, size: BODY_SIZE });
+        });
+        content += "</g>";
+        svg += card({ x, y, width: CARD_W, height: REL_CARD_H, content, opacity: amount });
+    });
+    svg += pill({ x: 960, y: GRID_Y + REL_CARD_H + 60 + 10 * (1 - untested), text: "proposed uses · not tested yet",
+        size: 34, anchor: "middle", fill: colors.background, borderColor: colors.accent, opacity: untested });
+    return svg + "</g>";
+}
+
+// ---- Beats ----
+
+const draw = {
+    // "So: NeurJ reads hidden states in units the model actually uses, so every readout can be checked against the
+    // run, and wired into a graph."
+    conclusion(time) {
+        const cues = CUES.conclusion;
+        const parts = [
+            progress(time, cues["part-one"], 0.6),
+            progress(time, cues["part-two"] + 0.3, 0.6),
+            progress(time, cues["part-three"] + 0.3, 0.6),
+        ];
+        const links = [
+            progress(time, cues["part-two"], 0.45, easeInOut),
+            progress(time, cues["part-three"], 0.45, easeInOut),
+        ];
+        return { svg: statement({ parts, links }) };
+    },
+
+    // "Why it matters: Keenan's white-box RL rewards a model when its claims about its own internals check out. NeurJ
+    // readouts are exactly such claims, checkable at every layer. And a model may know it's being tested or trained
+    // without saying so; NeurJ could read that mid-network. Neither is tested yet."
+    relevance(time) {
+        const cues = CUES.relevance;
+        const out = progress(time, 0, 0.5, easeInOut);
+        let svg = statement({ parts: [1, 1, 1], links: [1, 1], opacity: 1 - out, dy: -30 * out });
+        svg += relevanceView({
+            title: progress(time, cues["title-in"], 0.6),
+            cards: [progress(time, cues["card-rlir"], 0.6), progress(time, cues["card-aware"], 0.6)],
+            neurj: [progress(time, cues["rlir-neurj"], 0.6), progress(time, cues["aware-neurj"], 0.6)],
+            untested: progress(time, cues.untested, 0.6),
+        });
+        return { svg };
+    },
+
+    // "It has real limits: it's only as good as its labels; choosing which active units to show is unsolved; the
+    // graph's edges aren't computed or tested; and the evidence is just ten items."
+    limits(time) {
+        const cues = CUES.limits;
+        const out = progress(time, 0, 0.5, easeInOut);
+        let svg = relevanceView({ title: 1, cards: [1, 1], neurj: [1, 1], untested: 1, opacity: 1 - out });
+        svg += limitsGrid({
+            title: progress(time, cues["_title-in"], 0.6),
+            cards: CARD_CUES.map((name) => progress(time, cues[name], 0.6)),
+        });
+        return { svg };
+    },
+
+    // "Next: test the graph by ablating its units, and solve unit selection before scoring the full benchmark."
+    next(time) {
+        const cues = CUES.next;
+        // The grid dims and softens: a sharp copy fades out over a blurred, faint one, so no half-hidden words show
+        // around the next-step card
+        const dim = progress(time, cues["cards-dim"], 0.7, easeInOut);
+        const grid = limitsGrid({ title: 1, cards: [1, 1, 1, 1] });
+        let svg = dim > 0.001 ? `<g opacity="${GRID_DIM * dim}" filter="url(#matinee-soft)">${grid}</g>` : "";
+        svg += dim < 0.999 ? `<g opacity="${1 - dim}">${grid}</g>` : "";
+        const lines = wrapBalanced(NEXT, NEXT_SIZE, 600, NEXT_MAX_WIDTH);
+        const widest = Math.max(...lines.map((line) => measure(line, NEXT_SIZE, 600, fonts.sans)));
+        const width = Math.ceil(widest) + 2 * NEXT_PAD_X;
+        const height = (lines.length - 1) * NEXT_LINE + NEXT_SIZE + 2 * NEXT_PAD_Y;
+        const enter = progress(time, cues["next-in"], 0.6);
+        const x = 960 - width / 2;
+        const y = 540 - height / 2 + 24 * (1 - enter);
+        let content = "";
+        lines.forEach((line, i) => {
+            const o = progress(time, cues["next-in"] + 0.2 + i * cues["_line-stagger"], 0.6);
+            content += text({ x: x + NEXT_PAD_X, y: y + NEXT_PAD_Y + NEXT_SIZE * 0.8 + i * NEXT_LINE + 12 * (1 - o),
+                text: line, size: NEXT_SIZE, weight: 600, opacity: o });
+        });
+        svg += card({ x, y, width, height, content, opacity: enter });
+        svg += text({ x: GRID_X + 2 * CARD_W + GAP_X, y: 1000, text: "NeurJ", size: 44, weight: 700,
+            color: colors.accent, anchor: "end", opacity: progress(time, cues["sign-off"], 0.6) });
+        return { svg };
+    },
+};
+
+KIT.mount({ heading: "CONCLUSION", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>

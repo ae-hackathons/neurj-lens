@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NeurJ lens: reading a model through its own labelled neurons</title>
+<style>
+  @page { size: A4; margin: 13mm 15mm 12mm 15mm; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: Charter, "Bitstream Charter", Georgia, serif; font-size: 9.6pt; line-height: 1.32; color: #16191d; margin: 0; }
+  h1 { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 16pt; line-height: 1.15; margin: 0 0 2pt; }
+  .sub { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8.6pt; color: #5b636d; margin: 0 0 7pt; }
+  h2 { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10.4pt; margin: 8pt 0 2.5pt; color: #16191d; }
+  h2 .n { color: #e8430f; margin-right: 4pt; }
+  p { margin: 0 0 4.5pt; text-align: left; hyphens: auto; }
+  b.k { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 9pt; }
+  ul { margin: 0 0 4.5pt; padding-left: 13pt; }
+  li { margin: 0 0 2pt; }
+  code, .m { font-family: Menlo, "SF Mono", monospace; font-size: 8.3pt; }
+  table { border-collapse: collapse; margin: 3pt 0 5pt; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8.4pt; width: 100%; }
+  th, td { padding: 2.2pt 6pt; border-bottom: 0.6pt solid #d6d9dd; text-align: left; vertical-align: top; }
+  th { border-bottom: 1pt solid #16191d; font-weight: 600; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  tr.hi td { font-weight: 600; }
+  figure { margin: 4pt 0 5pt; }
+  figure img { width: 100%; display: block; border: 0.6pt solid #d6d9dd; }
+  figcaption { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8pt; color: #4a525b; margin-top: 3pt; line-height: 1.3; }
+  .note { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 8pt; color: #4a525b; }
+  .accent { color: #e8430f; }
+</style>
+</head>
+<body>
+
+<h1>NeurJ lens: reading a model through its own labelled neurons</h1>
+<p class="sub">AI Alignment Hackathon in Brazil · Track 7: Neglected approaches · Qwen3-8B · video: 3 min</p>
+
+<h2><span class="n">1</span>Question</h2>
+<p>When AI helps build the next AI, each new version has to be checked for what it is doing inside, not only for what
+it outputs. The cheapest readouts of a hidden state, token lenses such as the logit lens and the Jacobian lens (J-lens),
+read a hidden state <i>h<sub>L</sub></i> only as the next token it would become. That causes two problems. A forecast
+can be checked only at the output, where content the model used and then dropped is gone. And content that never
+becomes the next token (a bridge entity, the language being spoken, an abstract relation) shows up only as fragments.
+For example, asked when the composer of the Great Mass in C minor died, Qwen3-8B silently routes through the wrong
+composer, Beethoven, in 10 of 10 samples. J-lens shows "Mozart" in 25 of 154 readouts and never the word "Beethoven",
+only the fragment "ethoven". <b>Our question: can we read hidden states in units the model itself uses, so that every
+readout is a claim that can be checked against the run?</b></p>
+
+<h2><span class="n">2</span>Method</h2>
+<p>NeurJ combines two existing pieces and trains nothing.</p>
+<ul>
+<li><b>Labels.</b> The Neuron Lens catalog labels both directions ("poles") of every MLP neuron in Qwen3-8B in
+natural language: 884,736 labels written by Claude. Its blind check gives AUROC 0.82, against
+0.48 when another unit's label is used.</li>
+<li><b>Transport.</b> J-lens carries <i>h<sub>L</sub></i> to the output with a corpus-averaged Jacobian and reads the
+result as tokens. NeurJ aims the <i>same</i> averaged Jacobian at every later layer <i>l′</i>, and scores each
+layer-<i>l′</i> neuron pole by how strongly the transported <i>h<sub>L</sub></i> drives its input. The readout at a
+(token, layer) is the top-scoring labelled poles.</li>
+</ul>
+<p>Every line of a NeurJ readout names a unit that has an activation, so it can be <b>checked</b>: did this unit fire
+here? A unit fires when its activation reaches its catalog top-0.1% threshold (q999); we report activation ÷ threshold
+as ×. "Gated" NeurJ keeps only lines that fired. Fired units at different tokens and layers can then be the
+<b>nodes of a graph</b> (Fig. 1). The score is linear in <i>h<sub>L</sub></i>, and <i>h<sub>L</sub></i> is the sum of
+what earlier units wrote, so a same-token edge is the forecast split by source unit:
+edge(A→B) = act<sub>A</sub> · ⟨write<sub>A</sub>, pulled-back read of B⟩. Cross-token edges pass through attention and
+need this prompt's own gradients. A token lens has no such check and no such edges: no component reads one token
+readout and writes another.</p>
+
+<figure>
+<img src="fig-graph-crop.png" alt="Proposed NeurJ graph for the German opposite-of-up prompt">
+<figcaption><b>Fig. 1.</b> <span class="m">Das Gegenteil von "oben" ist "</span> → <i>unten</i>. Every node is a
+NeurJ line that fired on this prompt (× = activation ÷ q999): opposition on "Gegenteil", up on "oben", and below and
+German at the final quote. Edges are <b>proposed, not computed or tested</b>.</figcaption>
+</figure>
+
+<h2><span class="n">3</span>Results</h2>
+<p><b class="k">Readouts can be checked mid-network.</b> On the German prompt in Fig. 1, read at layer 30 at the final
+quote, 7 of NeurJ's top 10 lines fired (1.9–33.7×) and 3 never did. Across our 10 pilot items, only 3.7–5.5 of the top
+10 fire per read layer, so the check matters. Keeping only fired units lifts gold-answer mentions at layers ≥ 26 from
+88 to 122. But firing is not relevance: Spanish/French and Polish units fired on this German prompt too. J-lens shows
+"below", even "unten", but only as a forecast that nothing in the run can confirm.</p>
+
+<p><b class="k">Benchmark.</b> WorkspaceBench <span class="m">multilingual_st</span>, 10 items, scored by the bench's
+own LLM judge (pinned Opus 5.5). An item passes if the judge picks the right meaning from the readout, quotes evidence
+for it, and the readout names the prompt's language.</p>
+<table>
+<tr><th>Readout</th><th class="num">Right pick</th><th class="num">Names the language</th><th class="num">Pass (CI)</th></tr>
+<tr class="hi"><td>NeurJ, gated (only units that fired)</td><td class="num">8/10</td><td class="num">10/10</td><td class="num">8/10 (0.5–1.0)</td></tr>
+<tr><td>Jacobian lens (same Jacobian, read as tokens)</td><td class="num">7/10</td><td class="num">3/10</td><td class="num">3/10 (0.0–0.6)</td></tr>
+</table>
+<p>On meaning the two lenses are close (8 vs 7). <b>The gap is the language check</b>, and NeurJ passes it too
+easily. A label describes where a neuron fires ("German function words in German text"), so NeurJ names the language,
+but its labels also name 7–8 wrong languages per item. J-lens names German only on the 3 German items, via
+"Deutsch" at layers 12 and 22 on a token inside "Gegenteil", never at the answer. Both arms use the same Jacobian, so
+this is a win for the labels, not for the transport. NeurJ's labels are sentences ("fires on X; writes Y"), so they
+are scored as prose, as the bench does for its other natural-language readers. (A first run mistakenly declared each
+label a single token, so the judge's quotes of part of a label failed the quote check; we fixed the declaration.)</p>
+
+<p><b class="k">A first causal check (one item).</b> The prompt is <span class="m">Lo contrario de "cerca" es "</span>
+(answer <i>lejos</i>, "far"). We mean-ablated the four "far / distant" units that gated NeurJ shows at the final quote
+(layers 29–32, 6.9–14.1×). This moved logit("le") − logit("cer") by <b>−9.62</b>, against <b>+0.46 ± 0.38</b> for 20
+random fired units at the same layers, and +1.01 for the largest other fired units there. The shift goes the way the
+labels predict, but it is mostly a rise of the echo "cer" (from 3·10<sup>−6</sup> to 3.9%): "le" stays top-1 at 82%,
+so these units are not needed for the answer. One caveat: they are the strongest units at their layers, so the
+controls are only 0.22–0.45× their size.</p>
+
+<p><b class="k">A negative result.</b> On <span class="m">wrong_intermediate</span> (29 items, judged), NeurJ passes
+0/29, while J-lens scores 0.10–0.17. The catalog's labels name categories ("classical composers (Beethoven, Mozart,
+Bach)"), not the individual bridge entity, whereas J-lens shows a name token mid-network.</p>
+
+<h2><span class="n">4</span>Hypothesis, untested</h2>
+<p>J-lens transports <i>h<sub>L</sub></i> all the way to the output, so a direction with no effect on the output maps
+to about zero. NeurJ stops at each later layer, so it can see <i>h<sub>L</sub></i> drive a unit whose effect is gone by
+the output: content the model uses and then drops, such as the language once the word is chosen, or a bridge entity once
+the answer is computed. The control that would test this is a truncated J-lens (the same transport to <i>l′</i>, read
+as tokens). We have not run it.</p>
+
+<h2><span class="n">5</span>Why it matters for recursive self-improvement</h2>
+<ul>
+<li><b>White-box RL.</b> Keenan's proposal of RL from internal rewards would reward a model when its claims about its
+own internals check out. NeurJ readouts are exactly such claims, available at every layer, each checkable against the
+run, and they need no training.</li>
+<li><b>Eval and training awareness.</b> A model may know it is being tested or trained and not say so. NeurJ could
+read that mid-network in labelled units, and every line it shows can be checked against the run.</li>
+</ul>
+<p>Both are proposed uses. Neither has been tested.</p>
+
+<h2><span class="n">6</span>Limitations and next steps</h2>
+<p>NeurJ is only as good as its labels. Choosing which active units to show is unsolved: firing is not relevance, and
+wrong-language units pass the language check. The graph's edges are not yet computed or tested. The evidence is small:
+10 items from one benchmark family, n = 10 confidence intervals, and one ablation item. <b>Next:</b> compute the
+graph, then ablate along it, with layer-matched random units as the control; check that ablating the Spanish units
+changes the output language; run the truncated-J-lens control; and score the full benchmark.</p>
+<p class="note">Judged runs cost $16.63 through OpenRouter. The firing check and the ablation ran on a laptop CPU in
+fp32. Thanks to Zach for bringing up a similar (if not the same) idea over dinner.</p>
+
+</body>
+</html>

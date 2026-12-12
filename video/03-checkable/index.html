@@ -1,0 +1,310 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Checkable at every layer</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the script at about 2.5 words per second plus a settled hold.
+const BEATS = [
+    { id: "checkpoints", duration: 13.5, label: "where a lens can be checked" },
+    { id: "prompt",      duration: 6.4,  label: "a real read" },
+    { id: "check",       duration: 9.6,  label: "against the run" },
+    { id: "refill",      duration: 9.0,  label: "keep only units that fired" },
+    { id: "jlens",       duration: 9.2,  label: "J-lens: forecast only" },
+];
+// Cue times in seconds from the start of each beat. Entries starting with `_` are parameters, not cues.
+const CUES = {
+    checkpoints: { "ask-check": 3.4, "only-here": 3.8, "neuj-up": 6.6, ticks: 8.6, question: 9.6 },
+    prompt:      { "strips-out": 0, "prompt-in": 0.3, "read-note": 2.2, answer: 3.8, gloss: 4.4 },
+    check:       { "prompt-out": 0, "cards-in": 0.2, resolve: 4.8, footnote: 7.0, "_stagger": 0.12, "_resolve-gap": 0.18 },
+    refill:      { "footnote-out": 0, drop: 0.6, "close-up": 1.2, "new-in": 2.6, spanish: 5.5, polish: 6.3, "_stagger": 0.2 },
+    jlens:       { slide: 0.1, "jlens-in": 0.5, checked: 0.6, tokens: 0.7, forecast: 4.4 },
+};
+const { colors, easeInOut, fonts, lerp, progress, text } = KIT;
+const { strip, checkMark, unitCard, tokenRow, promptRow, promptRowWidth } = KIT.assets;
+
+// ---- Data (brief 03-checkable: item de-place-up-down, read layer 30, final position 10) ----
+
+// NeurJ's top 10 at L30 (NeuronsOnlyFit); `act` is activation / q999 threshold for units that fired, null for silent
+// ones; `hl` names the cue that marks a wrong-language unit that fired
+const TOP10 = [
+    { layer: "L35", label: "German function words before a noun", act: "5.1" },
+    { layer: "L31", label: "directional words: above, below, upper, lower", act: "19.0" },
+    { layer: "L35", label: "Spanish and French words in mixed text", act: "1.9", hl: "spanish" },
+    { layer: "L31", label: "German prefixes and fragments (un-, ver-, durch, auf)", act: "33.7" },
+    { layer: "L33", label: "German function words in German text", act: null },
+    { layer: "L35", label: "downward, below, lower (下, below, down)", act: "6.3" },
+    { layer: "L35", label: "Polish and Slavic words", act: "4.0", hl: "polish" },
+    { layer: "L34", label: "'below' and 'the following' (下面, underneath)", act: "8.5" },
+    { layer: "L32", label: "noun-phrase boundaries in code and lists", act: null },
+    { layer: "L35", label: "German prepositions and name fragments", act: null },
+];
+// The three fired units (GatedFit) that refill the list once silent units are dropped
+const REFILL = [
+    { layer: "L35", label: "German function words (und, oder, nicht, schon)", act: "9.1" },
+    { layer: "L31", label: "foreign-language word fragments", act: "6.4" },
+    { layer: "L34", label: "German, Dutch and French fragments (den, des, der)", act: "9.4" },
+];
+const KEPT = TOP10.filter((c) => c.act != null);
+const FINAL = KEPT.concat(REFILL);
+// J-lens's top 10 at the same read
+const TOKENS = [{ text: "below", tone: "mark" }, "下方", "下面", "底部", "bottom", "向下", "_bottom", ".bottom",
+    { text: "unten", tone: "mark" }, "下面是"];
+const PROMPT = ["Das", "Geg", "ente", "il", "von", "\"", "ob", "en", "\"", "ist", "\""];
+
+// ---- Layout ----
+
+// Strips (beat 1): scale 1 keeps their layer labels at 26 px; transport captions off
+const STRIP = { x: 330, jlensY: 330, neujY: 750 };
+// Prompt (beat 2)
+const P_SIZE = 46;
+const P_H = P_SIZE * 1.7;
+const P_W = promptRowWidth({ tokens: PROMPT, size: P_SIZE });
+const P_ANSWER_W = 5 * 0.61 * 64;
+const P_GLOSS_W = 125;
+const P_X = Math.round((1920 - (P_W + 120 + P_ANSWER_W + 28 + P_GLOSS_W)) / 2);
+const P_Y = 450;
+const P_LAST = P_X + promptRowWidth({ tokens: PROMPT.slice(0, -1), size: P_SIZE }) + 8
+    + promptRowWidth({ tokens: PROMPT.slice(-1), size: P_SIZE }) / 2;
+// Readout list (beats 3 to 5): one line per card, so a card keeps its height when its state changes
+const LIST = { x: 440, left: 80, top: 168, width: 1040, pitch: 80, size: 26, maxChars: 60, cardH: 74 };
+const VERDICT_Y = 1008;
+// J-lens column (beat 5): header baseline, token rows' top, and the "forecast only" mark's centre
+const JL = { x: 1200, headY: 440, tokY: 470, markY: 732 };
+
+/** Escapes text for SVG markup. */
+function esc(value) {
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+}
+
+/**
+ * Draws one line of text in several styles, each part following the last.
+ *
+ * @param options - `x`, `y` (baseline), `parts` (each `{ text, size, weight, color, font, gap }`, `gap` being the
+ *     space before the part), `opacity` (1).
+ * @returns SVG.
+ */
+function twoTone({ x, y, parts, opacity = 1 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const spans = parts.map((p, i) => `<tspan${i ? ` dx="${p.gap == null ? 12 : p.gap}"` : ""} `
+        + `font-family="${p.font || fonts.sans}" font-size="${p.size}" font-weight="${p.weight || 500}" `
+        + `fill="${p.color}">${esc(p.text)}</tspan>`).join("");
+    return `<text x="${x}" y="${y}" opacity="${opacity}">${spans}</text>`;
+}
+
+/** The top of row `i` of the readout list. */
+function rowY(i) {
+    return LIST.top + i * LIST.pitch;
+}
+
+/** One readout card in the list's style. */
+function unit(c, x, y, options) {
+    return unitCard(Object.assign({ x, y, width: LIST.width, layer: c.layer, label: c.label, size: LIST.size,
+        maxChars: LIST.maxChars }, options));
+}
+
+/** The dim tag beside a wrong-language card that fired: "fired, but relevant?". */
+function relevanceTag(x, y, opacity) {
+    return text({ x: x + LIST.width + 28, y: y + LIST.cardH / 2 + 10, text: "fired, but relevant?", size: 30,
+        color: colors.dim, opacity });
+}
+
+/** The list's header: "NeurJ top 10, read at L30". */
+function listHeader(x, opacity) {
+    return twoTone({ x, y: 146, opacity, parts: [
+        { text: "NeurJ", size: 36, weight: 700, color: colors.accent },
+        { text: "top 10, read at", size: 30, color: colors.dim, gap: 16 },
+        { text: "L30", size: 30, color: colors.dim, font: fonts.mono, gap: 10 },
+    ] });
+}
+
+/** The footnote under the checked list. */
+function footnote(opacity) {
+    return text({ x: 960, y: 1022, text: "Across 10 items, only 3.7–5.5 of NeurJ's top 10 units fired, per read layer.",
+        size: 28, color: colors.dim, anchor: "middle", opacity });
+}
+
+/**
+ * The two strips of beat 1, with their checkpoints and captions.
+ *
+ * @param o - `ask` (J-lens "?" mark), `onlyHere` (its caption), `neuj` (the NeurJ strip's opacity), `ticks` (its
+ *     checkpoint marks, 0 to 1), `question` (its caption), `opacity` and `dy` (the whole scene).
+ * @returns SVG.
+ */
+function stripsScene({ ask = 1, onlyHere = 1, neuj = 1, ticks = 1, question = 1, opacity = 1, dy = 0 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const { x, jlensY, neujY } = STRIP;
+    let svg = `<g opacity="${opacity}" transform="translate(0,${dy})">`;
+    svg += strip({ x, y: jlensY, mode: "jlens", arcs: 1, checks: ask, checkKind: "ask", caption: false });
+    svg += text({ x: x - 44, y: jlensY + 40, text: "J-lens", size: 40, weight: 700, color: colors.second,
+        anchor: "end" });
+    // The J-lens checkpoint sits under norm · W_U, at (1147, 148) in the strip's own coordinates
+    svg += text({ x: x + 1147 + 46, y: jlensY + 148 + 10, text: "checked only here", size: 32, opacity: onlyHere });
+    svg += strip({ x, y: neujY, mode: "neuj", arcs: 1, checks: ticks, checkKind: "yes", caption: false,
+        opacity: neuj });
+    svg += text({ x: x - 44, y: neujY + 40, text: "NeurJ", size: 40, weight: 700, color: colors.accent,
+        anchor: "end", opacity: neuj });
+    // Centred under the seven ticks (L15 to L35 blocks, x 466 to 982 in the strip's coordinates)
+    svg += text({ x: x + 724, y: neujY + 222, text: "did this unit fire, here?", size: 34, weight: 600,
+        anchor: "middle", opacity: question });
+    return svg + "</g>";
+}
+
+/**
+ * The prompt of beat 2: the boxed tokens, the read position, and the model's answer.
+ *
+ * @param o - `reveal` (tokens, 0 to 1), `note` (the read note), `answer` (arrow and "unten"), `gloss` ("down", beside
+ *     it), `opacity` (the whole scene).
+ * @returns SVG.
+ */
+function promptScene({ reveal = 1, note = 1, answer = 1, gloss = 1, opacity = 1 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}">`;
+    svg += promptRow({ x: P_X, y: P_Y, tokens: PROMPT, marks: { [PROMPT.length - 1]: "accent" }, size: P_SIZE,
+        reveal });
+    if (note > 0) {
+        const top = P_Y + P_H + 10;
+        svg += `<line x1="${P_LAST}" y1="${top}" x2="${P_LAST}" y2="${top + 40 * note}" stroke="${colors.accent}" `
+            + `stroke-width="3" stroke-linecap="round"/>`;
+        svg += text({ x: P_LAST, y: top + 84, text: "read: layer 30, at the final quote", size: 28, color: colors.dim,
+            anchor: "middle", opacity: note });
+    }
+    const ax = P_X + P_W + 28;
+    const ay = P_Y + P_H / 2;
+    if (answer > 0) {
+        svg += `<line x1="${ax}" y1="${ay}" x2="${ax + 64 * answer}" y2="${ay}" stroke="${colors.text}" `
+            + `stroke-width="3" marker-end="url(#nj-arrow)" opacity="${answer}"/>`;
+    }
+    const lx = ax + 92;
+    svg += text({ x: lx, y: ay + 22, text: "unten", size: 64, weight: 700, font: fonts.mono, opacity: answer });
+    svg += text({ x: lx + P_ANSWER_W + 28, y: ay + 22, text: "“down”", size: 40, color: colors.dim,
+        opacity: gloss });
+    return svg + "</g>";
+}
+
+const draw = {
+    // "A token forecast can only be checked at the output, where the hidden content is gone. A neuron has an
+    // activation at every layer: did this unit fire, here?"
+    checkpoints(time) {
+        const cues = CUES.checkpoints;
+        const svg = stripsScene({
+            ask: progress(time, cues["ask-check"], 0.5),
+            onlyHere: progress(time, cues["only-here"], 0.6),
+            neuj: lerp(0.3, 1, progress(time, cues["neuj-up"], 0.6)),
+            ticks: progress(time, cues.ticks, 1.4, (x) => x),
+            question: progress(time, cues.question, 0.6),
+        });
+        return { svg };
+    },
+    // "Take 'the opposite of up', in German. The model answers 'unten': down."
+    prompt(time) {
+        const cues = CUES.prompt;
+        const out = progress(time, cues["strips-out"], 0.5);
+        let svg = stripsScene({ opacity: 1 - out, dy: -40 * out });
+        svg += promptScene({
+            reveal: progress(time, cues["prompt-in"], 1.4, (x) => x),
+            note: progress(time, cues["read-note"], 0.6),
+            answer: progress(time, cues.answer, 0.6),
+            gloss: progress(time, cues.gloss, 0.6),
+        });
+        return { svg };
+    },
+    // "NeurJ's top ten here mix German, up-and-down, and other languages. Against the run: seven fired, three never
+    // did."
+    check(time) {
+        const cues = CUES.check;
+        let svg = promptScene({ opacity: 1 - progress(time, cues["prompt-out"], 0.4) });
+        svg += listHeader(LIST.x, progress(time, cues["cards-in"], 0.5));
+        TOP10.forEach((c, i) => {
+            const shown = progress(time, cues["cards-in"] + i * cues._stagger, 0.5);
+            if (shown <= 0) {
+                return;
+            }
+            const y = rowY(i) + (1 - shown) * 24;
+            const start = cues.resolve + i * cues["_resolve-gap"];
+            const resolved = progress(time, start, 0.3);
+            const fired = c.act != null;
+            const strike = fired ? 0 : progress(time, start + 0.3, 0.4);
+            // The forecast card stays under the resolved one until the resolved one is fully in
+            if (resolved < 1) {
+                svg += unit(c, LIST.x, y, { state: "forecast", opacity: shown });
+            }
+            if (resolved > 0) {
+                svg += unit(c, LIST.x, y, { state: fired ? "fired" : "silent", act: c.act, strike,
+                    opacity: shown * resolved });
+            }
+        });
+        svg += footnote(progress(time, cues.footnote, 0.6));
+        return { svg };
+    },
+    // "Keep only units that fired, and the list refills. But firing isn't relevance: the Spanish and Polish units
+    // fired too."
+    refill(time) {
+        const cues = CUES.refill;
+        let svg = listHeader(LIST.x, 1);
+        const drop = progress(time, cues.drop, 0.5);
+        const move = progress(time, cues["close-up"], 0.7, easeInOut);
+        let k = 0;
+        TOP10.forEach((c, i) => {
+            if (c.act == null) {
+                if (drop < 1) {
+                    svg += unit(c, LIST.x + 60 * drop, rowY(i), { state: "silent", strike: 1, opacity: 1 - drop });
+                }
+            } else {
+                const y = lerp(rowY(i), rowY(k), move);
+                const highlight = c.hl ? progress(time, cues[c.hl], 0.6) : 0;
+                svg += unit(c, LIST.x, y, { state: "fired", act: c.act, highlight });
+                svg += relevanceTag(LIST.x, y, highlight);
+                k += 1;
+            }
+        });
+        REFILL.forEach((c, j) => {
+            const shown = progress(time, cues["new-in"] + j * cues._stagger, 0.5);
+            if (shown <= 0) {
+                return;
+            }
+            svg += unit(c, LIST.x, rowY(KEPT.length + j) + (1 - shown) * 30, { state: "fired", act: c.act,
+                opacity: shown });
+        });
+        svg += footnote(1 - progress(time, cues["footnote-out"], 0.4));
+        return { svg };
+    },
+    // "The Jacobian lens shows 'below', even 'unten', but only as a forecast nothing in the run can confirm."
+    jlens(time) {
+        const cues = CUES.jlens;
+        const x = lerp(LIST.x, LIST.left, progress(time, cues.slide, 0.8, easeInOut));
+        // The wrong-language marks from the last beat step back as the list slides over
+        const marks = 1 - progress(time, cues.slide, 0.4);
+        let svg = listHeader(x, 1);
+        FINAL.forEach((c, i) => {
+            svg += unit(c, x, rowY(i), { state: "fired", act: c.act, highlight: c.hl ? marks : 0 });
+            if (c.hl) {
+                svg += relevanceTag(x, rowY(i), marks);
+            }
+        });
+        const checked = progress(time, cues.checked, 0.6);
+        svg += checkMark({ x: x + 22, y: VERDICT_Y, kind: "yes", size: 44, opacity: checked });
+        svg += text({ x: x + 58, y: VERDICT_Y + 11, text: "checked against the run", size: 32, opacity: checked });
+        svg += twoTone({ x: JL.x, y: JL.headY, opacity: progress(time, cues["jlens-in"], 0.5), parts: [
+            { text: "J-lens", size: 36, weight: 700, color: colors.second },
+            { text: "top 10, same read", size: 30, color: colors.dim, gap: 16 },
+        ] });
+        svg += tokenRow({ x: JL.x, y: JL.tokY, tokens: TOKENS, size: 32, maxWidth: 640,
+            reveal: progress(time, cues.tokens, 1.2, (v) => v) });
+        const forecast = progress(time, cues.forecast, 0.6);
+        svg += checkMark({ x: JL.x + 24, y: JL.markY, kind: "ask", size: 48, opacity: forecast });
+        svg += text({ x: JL.x + 62, y: JL.markY + 11, text: "forecast only", size: 32, opacity: forecast });
+        return { svg };
+    },
+};
+KIT.mount({ heading: "CHECKABLE AT EVERY LAYER", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>

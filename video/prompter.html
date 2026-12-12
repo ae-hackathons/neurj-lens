@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>NeurJ prompter</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; font: 34px/1.45 -apple-system, "Helvetica Neue", sans-serif; background: #f3eee4; color: #16202b; }
+  nav { position: sticky; top: 0; display: flex; gap: 10px; padding: 14px 24px; background: #e6dfd1; font-size: 20px; }
+  nav button { font: inherit; padding: 6px 16px; border: 2px solid #9aa0a6; border-radius: 10px; background: #fff; cursor: pointer; }
+  nav button.on { border-color: #ff3d00; background: #ffd9cc; font-weight: 700; }
+  nav span { margin-left: auto; align-self: center; color: #5d6670; }
+  main { max-width: 1100px; padding: 18px 32px 80px; }
+  h1 { font-size: 30px; margin: 10px 0 6px; color: #5d6670; font-weight: 600; }
+  .how { font-size: 19px; color: #5d6670; margin-bottom: 18px; }
+  ol { list-style: none; padding: 0; margin: 0; }
+  li { margin: 0 0 30px; padding-left: 64px; position: relative; }
+  li::before { content: "Space"; position: absolute; left: 0; top: 10px; font-size: 13px; font-weight: 700;
+    letter-spacing: .05em; color: #fff; background: #2c4a63; border-radius: 6px; padding: 2px 6px; }
+  .hold { color: #9a4a00; }
+  .hold::after { content: "  (may change: wait for the judge result)"; font-size: 18px; color: #9a4a00; }
+</style></head><body>
+<nav id="nav"></nav>
+<main><h1 id="title"></h1>
+<div class="how">Studio: open this clip, turn on <b>Manual advance</b>, press <b>T</b> to hide the timeline, click the clip
+once so Space goes to it. Start the screen recording, then: <b>Space, read</b>, for every line. Stop recording after
+the last line (another Space restarts the clip).</div>
+<ol id="lines"></ol></main>
+<script>
+const CLIPS = [{"title": "1 · The blind spot", "lines": ["This is the NeurJ lens: it reads a language model through its own labelled neurons. Thanks to Zach for bringing up a similar (if not the same) idea over dinner.", "Asked when the composer of the Great Mass in C minor died, Qwen3-8B silently picks the wrong composer, Beethoven.", "The Jacobian lens shows Mozart in twenty-five readouts, and never the word Beethoven: only the fragment 'ethoven'.", "A token lens reads a hidden state as the next token it would become. Anything else stays out of view."]}, {"title": "2 · Read in neurons", "lines": ["Recent work argues that neurons are already mostly clean: most do one job.", "Neuron Lens labelled both directions of every neuron in Qwen3-8B: about 885 thousand labels.", "The Jacobian lens carries a hidden state to the output and reads it as tokens.", "NeurJ keeps the same averaged Jacobian, but aims it at every later layer and reads that layer's neurons. Nothing is trained."]}, {"title": "3 · Checkable at every layer", "lines": ["A token forecast can only be checked at the output, where the hidden content is gone. A neuron has an activation at every layer: did this unit fire, here?", "Take 'the opposite of up', in German. The model answers 'unten': down.", "NeurJ's top ten here mix German, up-and-down, and other languages. Against the run: seven fired, three never did.", "Keep only units that fired, and the list refills. But firing isn't relevance: the Spanish and Polish units fired too.", "The Jacobian lens shows 'below', even 'unten', but only as a forecast nothing in the run can confirm."]}, {"title": "4 · Wired into a graph", "lines": ["Because every line is a unit that really fired, lines at different tokens and layers become nodes: opposition on 'Gegenteil', up on 'oben', below and German right before 'unten'.", "Edges at the same token come from the forecast itself, split by which earlier unit wrote it. Edges across tokens run through attention and need this prompt's own gradients.", "That's where a graph would help: keep only the units with a path to 'unten', and drop the Spanish and Polish ones. We haven't computed it yet.", "Tokens can't do this: they have no activation mid-network, and nothing reads one token readout and writes another.", "A token lens can label a graph. It can't be one."]}, {"title": "5 · Benchmark", "lines": ["WorkspaceBench tests prompts like this one: a lens passes only if it shows the meaning and names the language.", "The Jacobian lens shows 'below' in three languages, and says German only early in the prompt, never at the answer. NeurJ's labels say it, because a label describes where a neuron fires, not what comes next.", "On the automatic checks, both show the meaning; NeurJ names the language ten times to three, but it names others too. A win for the labels, not the transport.", "On the bench's judge, NeurJ passes eight of ten, the Jacobian lens three. But the gap is the language check, which NeurJ passes too easily: it names wrong languages too. Pruning by graph might help.", "Our untested hypothesis: stopping at each layer, NeurJ can see content the model uses and drops before the output. A truncated Jacobian lens is the control."]}, {"title": "6 · Conclusion and limitations", "lines": ["So: NeurJ reads hidden states in units the model actually uses, so every readout can be checked against the run, and wired into a graph.", "Why it matters: Keenan's white-box RL rewards a model when its claims about its own internals check out. NeurJ readouts are exactly such claims, checkable at every layer. And a model may know it's being tested or trained without saying so; NeurJ could read that mid-network. Neither is tested yet.", "It has real limits: it's only as good as its labels; choosing which active units to show is unsolved; the graph's edges aren't computed or tested; and the evidence is just ten items.", "Next: test the graph by ablating its units, and solve unit selection before scoring the full benchmark."]}];
+function show(i) {
+  document.querySelectorAll("nav button").forEach((b, j) => b.classList.toggle("on", i === j));
+  document.getElementById("title").textContent = CLIPS[i].title;
+  const ol = document.getElementById("lines"); ol.innerHTML = "";
+  for (const line of CLIPS[i].lines) {
+    const li = document.createElement("li");
+    const hold = line.startsWith("✋");
+    li.textContent = hold ? line.slice(1).trim() : line;
+    if (hold) li.className = "hold";
+    ol.appendChild(li);
+  }
+  location.hash = String(i + 1); scrollTo(0, 0);
+}
+const nav = document.getElementById("nav");
+CLIPS.forEach((c, i) => { const b = document.createElement("button"); b.textContent = c.title.split("·")[0].trim();
+  b.title = c.title; b.onclick = () => show(i); nav.appendChild(b); });
+nav.insertAdjacentHTML("beforeend", "<span>keys 1–6 switch clip</span>");
+addEventListener("keydown", e => { const n = Number(e.key); if (n >= 1 && n <= CLIPS.length) show(n - 1); });
+show(Math.max(0, Math.min(CLIPS.length - 1, Number(location.hash.slice(1) || 1) - 1)));
+</script></body></html>

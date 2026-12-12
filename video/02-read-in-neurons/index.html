@@ -1,0 +1,282 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Read in neurons</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the script at about 2.5 words per second plus a settled hold. The last beat
+// ends on a still frame of more than 4 s.
+const BEATS = [
+    { id: "clean",   duration: 6.2,  label: "neurons are mostly clean" },
+    { id: "catalog", duration: 8.6,  label: "the catalog" },
+    { id: "jlens",   duration: 7.0,  label: "J-lens" },
+    { id: "neuj",    duration: 12.5, label: "NeurJ" },
+];
+// Cue times in seconds from the start of each beat. Names starting with `_` are parameters, not cues.
+const CUES = {
+    clean:   { "paper-b-in": 0.8, underline: 3.2 },
+    catalog: { "papers-out": 0.0, "label-card": 0.6, count: 2.2, source: 5.6 },
+    jlens:   { "catalog-out": 0.0, "strip-in": 0.3, arcs: 1.6, tokens: 4.6 },
+    neuj:    { label: 0.1, morph: 2.6, chips: 5.6, "_chip-gap": 0.3, "nothing-trained": 7.3 },
+};
+const { card, clamp, colors, easeInOut, easeOut, fonts, lerp, pill, progress, text } = KIT;
+const { strip, tokenRow } = KIT.assets;
+
+// ---- Beat 1 and 2: the two post titles, as papers on a desk ----
+
+// Each paper is a white card holding its title screenshot at the image's own aspect ratio
+const PAD = 16;
+const PAPER_A = { href: "../assets/title-cammarata-already-clean.png", x: 170, y: 165, width: 1000, ratio: 532 / 1420 };
+const PAPER_B = { href: "../assets/title-anthropic-neuron-basis.png", x: 760, y: 520, width: 960, ratio: 712 / 1568 };
+
+/**
+ * Draws one title screenshot as a card.
+ *
+ * @param paper - PAPER_A or PAPER_B.
+ * @param options - `dx`, `dy` (offset from its place) and `opacity`.
+ * @returns SVG.
+ */
+function paper(paper, { dx = 0, dy = 0, opacity = 1 } = {}) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const width = paper.width;
+    const height = paper.width * paper.ratio;
+    const x = paper.x + dx;
+    const y = paper.y + dy;
+    const content = `<image href="${paper.href}" x="${x + PAD}" y="${y + PAD}" width="${width}" height="${height}"/>`;
+    return card({ x, y, width: width + 2 * PAD, height: height + 2 * PAD, radius: 14, content, opacity });
+}
+
+/**
+ * Draws the accent underline under "Already Clean" in the first paper's title, drawn left to right.
+ *
+ * @param amount - 0 to 1, how far it has drawn.
+ * @param options - `dx` (offset, moving with the paper) and `opacity`.
+ * @returns SVG.
+ */
+function underline(amount, { dx = 0, opacity = 1 } = {}) {
+    if (amount <= 0.001 || opacity <= 0.001) {
+        return "";
+    }
+    // "Already Clean" spans x 865 to 1378 of the 1420 px screenshot; its baseline is near y 133
+    const scale = PAPER_A.width / 1420;
+    const x0 = PAPER_A.x + PAD + 865 * scale + dx;
+    const x1 = PAPER_A.x + PAD + 1378 * scale + dx;
+    const y = PAPER_A.y + PAD + 162 * scale;
+    return `<line x1="${x0}" y1="${y}" x2="${lerp(x0, x1, amount)}" y2="${y}" stroke="${colors.accent}" `
+        + `stroke-width="7" stroke-linecap="round" opacity="${opacity}"/>`;
+}
+
+// ---- Beat 2: the catalog ----
+
+const COUNT = { x: 960, y: 470, size: 170, comma: 0.3, total: 884736 };
+const LABEL_CARD = { x: 522, y: 630, width: 877, height: 108 };
+
+/**
+ * Draws the catalog: the count of labelled neuron directions, one example label card, and the source line.
+ *
+ * @param state - `label` (0 to 1, the card's entrance), `count` (0 to 1, how far the number has counted),
+ *     `countIn` (0 to 1, the number's fade-in), `source` (0 to 1), `opacity` and `dy` (for the exit).
+ * @returns SVG.
+ */
+function catalog({ label = 1, count = 1, countIn = 1, source = 1, opacity = 1, dy = 0 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}" transform="translate(0,${dy})">`;
+    // The number counts up, right-aligned so its digits stay put. Geist Mono's digits are 0.6 em wide; its comma
+    // gets a narrower slot than a full cell, so the groups don't drift apart
+    const groups = Math.round(COUNT.total * count).toLocaleString("en-US").split(",");
+    const em = COUNT.size;
+    let cursor = COUNT.x + ((6 * 0.6 + COUNT.comma) * em) / 2;
+    for (let i = groups.length - 1; i >= 0; i--) {
+        svg += text({ x: cursor, y: COUNT.y, text: groups[i], size: em, weight: 700, color: colors.accent,
+            anchor: "end", font: fonts.mono, opacity: countIn });
+        cursor -= groups[i].length * 0.6 * em;
+        if (i > 0) {
+            svg += text({ x: cursor - (COUNT.comma * em) / 2, y: COUNT.y, text: ",", size: em, weight: 700,
+                color: colors.accent, anchor: "middle", font: fonts.mono, opacity: countIn });
+            cursor -= COUNT.comma * em;
+        }
+    }
+    svg += text({ x: COUNT.x, y: COUNT.y + 78, text: "labelled neuron directions in Qwen3-8B", size: 42,
+        anchor: "middle", opacity: countIn });
+    // One example label from the catalog: a layer and its label, with no readout badge
+    if (label > 0.001) {
+        const c = LABEL_CARD;
+        const y = c.y + 30 * (1 - label);
+        const content = pill({ x: c.x + 32, y: y + (c.height - 54) / 2, text: "L31", width: 112, height: 54, size: 30,
+            font: fonts.mono })
+            + text({ x: c.x + 32 + 112 + 30, y: y + c.height / 2 + 13, text: "fires on above, below, upper, lower",
+                size: 38 });
+        svg += card({ x: c.x, y, width: c.width, height: c.height, content, opacity: label });
+    }
+    svg += text({ x: COUNT.x, y: 880, text: "Neuron Lens · labels written by Claude · blind check AUROC 0.82",
+        size: 26, color: colors.dim, anchor: "middle", opacity: source });
+    return svg + "</g>";
+}
+
+// ---- Beats 3 and 4: the lens strips ----
+
+// The strip is 1232 px wide at scale 1 (12 blocks, then norm · W_U), centred
+const STRIP = { x: 344, y: 555 };
+const BLOCK = { width: 72, gap: 14, height: 52 };
+const blockX = (i) => STRIP.x + i * (BLOCK.width + BLOCK.gap) + BLOCK.width / 2;
+const NAME = { x: 344, y: 475, size: 76 };
+// J-lens's example tokens, centred under norm · W_U
+const TOKENS = { tokens: ["below", "unten", "下方"], size: 26, x: 1344, y: STRIP.y + 116 };
+// Label chips read in later layers' neurons, each under its block; row 1 sits lower so wide chips don't collide
+const CHIPS = [
+    { text: "opposition", block: 5, row: 0 },
+    { text: "above, below", block: 7, row: 1 },
+    { text: "German function words", block: 10, row: 0 },
+];
+const CHIP = { top: STRIP.y + 120, rowGap: 64, size: 26 };
+
+/**
+ * Draws the lens's name above the strip's left end, sliding up as it leaves and rising as it arrives.
+ *
+ * @param name - "J-lens" or "NeurJ".
+ * @param color - Its color.
+ * @param opacity - 0 to 1.
+ * @param dy - Vertical offset.
+ * @returns SVG.
+ */
+function lensName(name, color, opacity, dy) {
+    return text({ x: NAME.x, y: NAME.y + dy, text: name, size: NAME.size, weight: 700, color, opacity });
+}
+
+/**
+ * Draws the J-lens picture: its name, the strip, and the tokens it reads out.
+ *
+ * @param state - `opacity`, `dy`, `arcs` (0 to 1), `tokens` (0 to 1, chips revealed in order), `nameOpacity`.
+ * @returns SVG.
+ */
+function jlensPicture({ opacity = 1, dy = 0, arcs = 1, tokens = 1, nameOpacity = opacity, nameDy = dy }) {
+    let svg = lensName("J-lens", colors.second, nameOpacity, nameDy);
+    svg += strip({ x: STRIP.x, y: STRIP.y + dy, mode: "jlens", arcs, opacity });
+    svg += tokenRow({ x: TOKENS.x, y: TOKENS.y + dy, tokens: TOKENS.tokens, size: TOKENS.size, reveal: tokens,
+        opacity });
+    return svg;
+}
+
+/**
+ * Plain white blocks under the crossfading strips, so the blocks never thin out mid-morph.
+ *
+ * @returns SVG.
+ */
+function blockUnderlay() {
+    let svg = "";
+    for (let i = 0; i < 12; i++) {
+        svg += `<rect x="${STRIP.x + i * (BLOCK.width + BLOCK.gap)}" y="${STRIP.y}" width="${BLOCK.width}" `
+            + `height="${BLOCK.height}" rx="8" fill="${colors.surface}"/>`;
+    }
+    return svg;
+}
+
+/**
+ * Hides J-lens's "tokens" caption under norm · W_U early in the morph, so it never overlaps NeurJ's "never used" in
+ * the same place. It is a patch of the flat background, invisible except for what it hides.
+ *
+ * @param opacity - 0 to 1.
+ * @returns SVG.
+ */
+function tokensCover(opacity) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    return `<rect x="${STRIP.x + 1062}" y="${STRIP.y + 64}" width="170" height="44" fill="${colors.background}" `
+        + `opacity="${opacity}"/>`;
+}
+
+/**
+ * Draws one label chip coming out of its block: a thin accent stem grows down from the block, and the chip appears at
+ * its tip, settling the last 20 px into its place below the layer labels.
+ *
+ * @param chip - One of CHIPS.
+ * @param amount - 0 to 1.
+ * @returns SVG.
+ */
+function labelChip(chip, amount) {
+    if (amount <= 0.001) {
+        return "";
+    }
+    const x = blockX(chip.block);
+    const top = CHIP.top + chip.row * CHIP.rowGap;
+    const y = lerp(top - 20, top, amount);
+    const stemTop = STRIP.y + BLOCK.height + 4;
+    const stemEnd = lerp(stemTop, y, clamp(amount / 0.6));
+    let svg = `<line x1="${x}" y1="${stemTop}" x2="${x}" y2="${stemEnd}" stroke="${colors.accent}" `
+        + `stroke-width="2.5"/>`;
+    svg += pill({ x, y, text: chip.text, size: CHIP.size, anchor: "middle", opacity: clamp((amount - 0.3) / 0.7) });
+    return svg;
+}
+
+const draw = {
+    // "Recent work argues that neurons are already mostly clean: most do one job."
+    clean(time) {
+        const cues = CUES.clean;
+        const arrive = progress(time, cues["paper-b-in"], 0.7);
+        let svg = paper(PAPER_A);
+        svg += underline(progress(time, cues.underline, 0.6, easeInOut));
+        svg += paper(PAPER_B, { dy: 50 * (1 - arrive), opacity: arrive });
+        return { svg };
+    },
+    // "Neuron Lens labelled both directions of every neuron in Qwen3-8B: about 885 thousand labels."
+    catalog(time) {
+        const cues = CUES.catalog;
+        const out = progress(time, cues["papers-out"], 0.6, easeInOut);
+        let svg = paper(PAPER_A, { dx: -160 * out, opacity: 1 - out });
+        svg += underline(1, { dx: -160 * out, opacity: 1 - out });
+        svg += paper(PAPER_B, { dx: 160 * out, opacity: 1 - out });
+        svg += catalog({
+            label: progress(time, cues["label-card"], 0.7),
+            count: progress(time, cues.count, 1.8, easeOut),
+            countIn: progress(time, cues.count, 0.4),
+            source: progress(time, cues.source, 0.6),
+        });
+        return { svg };
+    },
+    // "The Jacobian lens carries a hidden state to the output and reads it as tokens."
+    jlens(time) {
+        const cues = CUES.jlens;
+        const out = progress(time, cues["catalog-out"], 0.5, easeInOut);
+        let svg = catalog({ opacity: 1 - out, dy: -30 * out });
+        const enter = progress(time, cues["strip-in"], 0.7);
+        svg += jlensPicture({
+            opacity: enter,
+            dy: 24 * (1 - enter),
+            arcs: progress(time, cues.arcs, 1.4, easeInOut),
+            tokens: progress(time, cues.tokens, 0.8, (x) => x),
+        });
+        return { svg };
+    },
+    // "NeurJ keeps the same averaged Jacobian, but aims it at every later layer and reads that layer's neurons.
+    // Nothing is trained."
+    neuj(time) {
+        const cues = CUES.neuj;
+        const swap = progress(time, cues.label, 0.6, easeInOut);
+        const morph = progress(time, cues.morph, 0.8, easeInOut);
+        let svg = blockUnderlay();
+        // The J-lens strip fades as the NeurJ strip, drawn over it in the same place, fades in and draws its arcs.
+        // The old name leaves before the new one arrives, so the two never sit on top of each other
+        svg += jlensPicture({ opacity: 1 - morph, nameOpacity: 1 - clamp(swap / 0.6), nameDy: -30 * swap });
+        svg += tokensCover(clamp(morph * 4));
+        svg += strip({ x: STRIP.x, y: STRIP.y, mode: "neuj", arcs: progress(time, cues.morph, 1.2, easeInOut),
+            opacity: morph });
+        svg += lensName("NeurJ", colors.accent, clamp((swap - 0.4) / 0.6), 30 * (1 - swap));
+        CHIPS.forEach((chip, k) => {
+            svg += labelChip(chip, progress(time, cues.chips + k * cues["_chip-gap"], 0.6));
+        });
+        const trained = progress(time, cues["nothing-trained"], 0.6);
+        svg += pill({ x: 960, y: 875 + 24 * (1 - trained), text: "nothing trained", size: 36, anchor: "middle",
+            borderColor: colors.accent, opacity: trained });
+        return { svg };
+    },
+};
+KIT.mount({ heading: "READ IN NEURONS", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>

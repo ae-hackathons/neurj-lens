@@ -1,0 +1,366 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>The blind spot</title>
+<style>html,body{margin:0;overflow:hidden}#wrap{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}svg{display:block}</style>
+</head><body>
+<div id="wrap"><svg id="stage" width="1920" height="1080" viewBox="0 0 1920 1080"></svg></div>
+<script src="/_engine/kit.js"></script>
+<script src="../assets/assets.js"></script>
+<script>
+// Beat durations in seconds, timed for the script at about 2.5 words per second plus a settled hold. The label shows
+// beside the heading while the beat plays. To cut a beat, comment out its line.
+const BEATS = [
+    { id: "title", duration: 13.5, label: "" },
+    { id: "prompt", duration: 9.6, label: "the hidden step" },
+    { id: "grid", duration: 9, label: "the Jacobian lens" },
+    { id: "line", duration: 10.5, label: "a token lens" },
+];
+// Cue times in seconds from the start of each beat. Names starting with `_` are parameters, not cues.
+const CUES = {
+    title: { subtitle: 1.3, model: 3.4, thanks: 6.4 },
+    prompt: { "prompt-in": 0.4, answer: 4.6, bubble: 5.3, beethoven: 6.9, note: 7.5, _out: 0.5 },
+    grid: { move: 0.1, "cells-in": 0.6, mozart: 1.6, beethoven: 4.7, ethoven: 5.9, _out: 0.4, _mozartStagger: 0.045, _ethovenStagger: 0.05 },
+    line: { shrink: 0, statement: 0.7, "next-token": 3.4, subline: 5.6 },
+};
+const { card, clamp, colors, easeInOut, fonts, lerp, mix, progress, text } = KIT;
+const { promptRow, promptRowWidth } = KIT.assets;
+
+// ---- Data, all from briefs/01-blind-spot.md ----
+// The prompt's tokens, one grid column each
+const PROMPT = ["Fact", ":", "The", "composer", "of", "Great", "Mass", "in", "C", "minor", "died", "in", "the", "year"];
+// The J-lens read layers, one grid row each (deeper lower)
+const LAYERS = [12, 14, 16, 18, 20, 22, 26, 28, 30, 32, 34];
+// [layer, position] cells whose top 10 tokens include " Mozart"
+const MOZART = [[12, 9], [14, 9], [16, 9], [18, 9], [20, 9], [22, 3], [22, 9], [26, 3], [26, 4], [26, 9], [28, 3],
+    [28, 4], [28, 9], [30, 3], [30, 4], [30, 9], [30, 13], [32, 3], [32, 4], [32, 9], [32, 13], [34, 3], [34, 4],
+    [34, 9], [34, 13]];
+// [layer, position] cells whose top 10 tokens include the fragment "ethoven"
+const ETHOVEN = [[12, 4], [12, 7], [12, 8], [14, 6], [14, 7], [14, 8], [16, 6], [16, 8], [16, 9], [18, 8], [26, 9],
+    [28, 3], [30, 3]];
+
+// ---- Layout ----
+const GAP = 14;
+// Beat 2: the prompt, then an arrow to the completion chip, centred as one line
+const P2 = { y: 280, size: 30 };
+const ANSWER = { width: 150, height: 72 };
+const W2 = promptRowWidth({ tokens: PROMPT, size: P2.size, gap: GAP });
+P2.x = Math.round((1920 - (W2 + 20 + 64 + 20 + ANSWER.width)) / 2);
+const MID2 = P2.y + P2.size * 1.7 / 2;
+const ARROW_X1 = P2.x + W2 + 20;
+const ANSWER_X = ARROW_X1 + 64 + 20;
+const BUBBLE = { x: 610, y: 470, width: 700, height: 200 };
+// Beat 3: the prompt becomes the grid's header; cells hang under its tokens
+const P3 = { x: 190, y: 200, size: 26 };
+const CELL = 40;
+const ROW_TOP = 270;
+const ROW_PITCH = 56;
+const TALLY_X = 1490;
+
+/** Left edge, width and centre of each prompt token box, for a prompt row at `x` and `size`. */
+function tokenBoxes(x, size) {
+    const out = [];
+    let left = x;
+    for (const token of PROMPT) {
+        const width = promptRowWidth({ tokens: [token], size, gap: GAP });
+        out.push({ left, width, centre: left + width / 2 });
+        left += width + GAP;
+    }
+    return out;
+}
+const BOXES2 = tokenBoxes(P2.x, P2.size);
+const BOXES3 = tokenBoxes(P3.x, P3.size);
+const GRID = {
+    left: BOXES3[0].centre - CELL / 2,
+    right: BOXES3[PROMPT.length - 1].centre + CELL / 2,
+    top: ROW_TOP,
+    bottom: ROW_TOP + (LAYERS.length - 1) * ROW_PITCH + CELL,
+};
+
+let measuring = null;
+/** Width of a line of text in its font (the engine loads the fonts before any frame is drawn). */
+function measure(value, size, weight, font) {
+    measuring ??= document.createElement("canvas").getContext("2d");
+    measuring.font = `${weight} ${size}px ${font}`;
+    return measuring.measureText(value).width;
+}
+
+/** An arrowhead marker in `dim`, defined in the frame that uses it. */
+const DIM_ARROW = `<defs><marker id="bs-arrow-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" `
+    + `markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${colors.dim}"/></marker></defs>`;
+
+/** A path that draws itself in as `amount` goes from 0 to 1, with its arrowhead once complete. */
+function arrow(d, amount, color, marker, width = 3) {
+    if (amount <= 0) {
+        return "";
+    }
+    return `<path d="${d}" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${1 - amount}" fill="none" `
+        + `stroke="${color}" stroke-width="${width}" stroke-linecap="round" `
+        + `${amount >= 0.999 ? `marker-end="url(#${marker})"` : ""}/>`;
+}
+
+/**
+ * Everything in beat 2 except the prompt row: the completion, the hidden step's bubble, and the correction note.
+ * Each amount runs 0 to 1 from its cue; `opacity` fades the lot (beat 3 fades it out).
+ */
+function hiddenStep({ answer, bubble, beethoven, note, opacity = 1 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}">${DIM_ARROW}`;
+    // The completion: prompt → 1827, 7 of 10 samples
+    svg += arrow(`M${ARROW_X1},${MID2} L${ARROW_X1 + 64},${MID2}`, clamp(answer * 2), colors.text, "nj-arrow");
+    const chip = clamp(answer * 2 - 0.6);
+    svg += card({
+        x: ANSWER_X, y: MID2 - ANSWER.height / 2, width: ANSWER.width, height: ANSWER.height, radius: 16,
+        borderColor: colors.text, borderWidth: 3, opacity: chip,
+        content: text({ x: ANSWER_X + ANSWER.width / 2, y: MID2 + 15, text: "1827", size: 44, weight: 700,
+            anchor: "middle", font: fonts.mono }),
+    });
+    svg += text({ x: ANSWER_X + ANSWER.width / 2, y: MID2 - ANSWER.height / 2 - 20, text: "7 of 10 samples", size: 26,
+        anchor: "middle", color: colors.dim, opacity: clamp(answer * 2 - 1) });
+    // The hidden step: a dashed bubble between prompt and answer
+    const composerX = BOXES2[3].centre;
+    const bubbleMid = BUBBLE.y + BUBBLE.height / 2;
+    svg += arrow(`M${composerX},${P2.y + P2.size * 1.7 + 12} Q${composerX},${bubbleMid} ${BUBBLE.x - 10},${bubbleMid}`,
+        clamp(bubble * 1.6), colors.dim, "bs-arrow-dim");
+    const shown = clamp(bubble * 1.6 - 0.4);
+    if (shown > 0) {
+        svg += `<g opacity="${shown}">`;
+        svg += `<rect x="${BUBBLE.x}" y="${BUBBLE.y}" width="${BUBBLE.width}" height="${BUBBLE.height}" rx="56" `
+            + `fill="${colors.surface}" fill-opacity="0.6" stroke="${colors.dim}" stroke-width="3" `
+            + `stroke-dasharray="14 10"/>`;
+        svg += text({ x: BUBBLE.x + 60, y: BUBBLE.y + 52, text: "inside the model", size: 26, color: colors.dim,
+            italic: true });
+        svg += text({ x: BUBBLE.x + 60, y: BUBBLE.y + 124, text: "composer =", size: 36, font: fonts.mono });
+        svg += "</g>";
+    }
+    const name = clamp(beethoven * 1.4);
+    const nameX = BUBBLE.x + 60 + measure("composer =", 36, 500, fonts.mono) + 22;
+    svg += text({ x: nameX, y: BUBBLE.y + 126 + 14 * (1 - name), text: "Beethoven", size: 60, weight: 700,
+        opacity: name });
+    svg += text({ x: BUBBLE.x + 60, y: BUBBLE.y + 170, text: "asked directly: Beethoven in 10 of 10 samples",
+        size: 26, color: colors.dim, opacity: clamp(beethoven * 2 - 0.6) });
+    // Beethoven died in 1827: the bubble feeds the answer
+    const answerX = ANSWER_X + ANSWER.width / 2;
+    svg += arrow(`M${BUBBLE.x + BUBBLE.width + 10},${bubbleMid} Q${answerX},${bubbleMid} ${answerX},`
+        + `${MID2 + ANSWER.height / 2 + 12}`, clamp(beethoven * 1.6 - 0.3), colors.dim, "bs-arrow-dim");
+    svg += text({ x: BUBBLE.x + BUBBLE.width + 40, y: bubbleMid + 46, text: "died in 1827", size: 28,
+        color: colors.dim, opacity: clamp(beethoven * 2 - 1) });
+    // The correction
+    svg += `<text x="960" y="${820 + 10 * (1 - note)}" font-family="${fonts.sans}" font-size="32" font-weight="500" `
+        + `fill="${colors.dim}" text-anchor="middle" opacity="${note}">The Great Mass in C minor is `
+        + `<tspan fill="${colors.text}" font-weight="700">Mozart’s</tspan> (died 1791).</text>`;
+    return svg + "</g>";
+}
+
+/** Top-left corner of a grid cell, by its row and column. */
+function cellAt(row, column) {
+    return { x: BOXES3[column].centre - CELL / 2, y: ROW_TOP + row * ROW_PITCH };
+}
+
+/**
+ * The grid's cells: empty, then lit where the J-lens's top 10 include " Mozart", and ringed where they include
+ * "ethoven". `rows` brings the rows in (0 to 1 each), `mozart` and `ethoven` hold each listed cell's amount.
+ */
+function cells({ rows, mozart, ethoven }) {
+    let svg = "";
+    LAYERS.forEach((layer, r) => {
+        if (rows[r] <= 0.001) {
+            return;
+        }
+        svg += `<g opacity="${rows[r]}">`;
+        PROMPT.forEach((_, c) => {
+            const { x, y } = cellAt(r, c);
+            svg += `<rect x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="7" fill="${colors.track}"/>`;
+        });
+        svg += "</g>";
+    });
+    MOZART.forEach(([layer, position], k) => {
+        if (mozart[k] <= 0.001) {
+            return;
+        }
+        const { x, y } = cellAt(LAYERS.indexOf(layer), position);
+        const grow = 0.6 + 0.4 * mozart[k];
+        const size = CELL * grow;
+        svg += `<rect x="${x + (CELL - size) / 2}" y="${y + (CELL - size) / 2}" width="${size}" height="${size}" `
+            + `rx="7" fill="${colors.second}" opacity="${mozart[k]}"/>`;
+    });
+    ETHOVEN.forEach(([layer, position], k) => {
+        if (ethoven[k] <= 0.001) {
+            return;
+        }
+        const { x, y } = cellAt(LAYERS.indexOf(layer), position);
+        const pad = 4 + 6 * (1 - ethoven[k]);
+        svg += `<rect x="${x - pad}" y="${y - pad}" width="${CELL + 2 * pad}" height="${CELL + 2 * pad}" rx="10" `
+            + `fill="none" stroke="${colors.dim}" stroke-width="3" opacity="${ethoven[k]}"/>`;
+    });
+    return svg;
+}
+
+/** The grid's row labels (L12 … L34), in mono; `opacity` is one number, or one per row. */
+function rowLabels(opacity) {
+    return LAYERS.map((layer, r) => text({ x: P3.x - 24, y: ROW_TOP + r * ROW_PITCH + CELL / 2 + 9, text: `L${layer}`,
+        size: 26, color: colors.dim, anchor: "end", font: fonts.mono,
+        opacity: Array.isArray(opacity) ? opacity[r] : opacity })).join("");
+}
+
+/** One tally row: a swatch drawn like the grid's mark, a count, and the token. */
+function tallyRow({ y, kind, count, label, opacity }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    const s = 36;
+    let svg = `<g opacity="${opacity}">`;
+    const fill = kind === "mozart" ? colors.second : colors.track;
+    svg += `<rect x="${TALLY_X}" y="${y - s / 2}" width="${s}" height="${s}" rx="6" fill="${fill}"/>`;
+    if (kind === "ethoven") {
+        svg += `<rect x="${TALLY_X - 4}" y="${y - s / 2 - 4}" width="${s + 8}" height="${s + 8}" rx="9" fill="none" `
+            + `stroke="${colors.dim}" stroke-width="3"/>`;
+    }
+    svg += text({ x: TALLY_X + 64, y: y + 18, text: String(count), size: 52, weight: 700, font: fonts.mono });
+    svg += text({ x: TALLY_X + 160, y: y + 11, text: label, size: 30, font: fonts.mono });
+    return svg + "</g>";
+}
+
+/** The tally beside the grid: what the J-lens shows, counted over its 154 readouts. */
+function tally({ caption, mozart, mozartCount, beethoven, ethoven, ethovenCount, opacity = 1 }) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}">`;
+    svg += text({ x: TALLY_X, y: 350, text: "J-lens readouts", size: 30, weight: 600, color: colors.second,
+        opacity: caption });
+    svg += text({ x: TALLY_X, y: 388, text: "top 10 tokens per cell", size: 26, color: colors.dim, opacity: caption });
+    svg += tallyRow({ y: 460, kind: "mozart", count: mozartCount, label: "Mozart", opacity: mozart });
+    svg += tallyRow({ y: 540, kind: "beethoven", count: 0, label: "Beethoven", opacity: beethoven });
+    svg += tallyRow({ y: 620, kind: "ethoven", count: ethovenCount, label: "\"ethoven\"", opacity: ethoven });
+    svg += `<line x1="${TALLY_X}" y1="672" x2="${TALLY_X + 320}" y2="672" stroke="${colors.border}" stroke-width="2" `
+        + `opacity="${caption}"/>`;
+    svg += text({ x: TALLY_X, y: 718, text: "of 154 readouts", size: 30, color: colors.dim, opacity: caption });
+    return svg + "</g>";
+}
+
+/** Each listed cell's amount at `time`, staggered from `start`. */
+function staggered(list, time, start, stagger) {
+    return list.map((_, k) => progress(time, start + k * stagger, 0.35));
+}
+
+/**
+ * The clip's beats, by id. Each is called with the seconds since its beat began and a context, and returns the
+ * frame. Every move settles before its beat ends.
+ */
+const draw = {
+    // "This is the NeurJ lens: it reads a language model through its own labelled neurons. Thanks to Zach for bringing
+    // up a similar (if not the same) idea over dinner."
+    title(time) {
+        const cues = CUES.title;
+        const sub = progress(time, cues.subtitle, 0.7);
+        const model = progress(time, cues.model, 0.7);
+        const thanks = progress(time, cues.thanks, 0.7);
+        return { svg: titleCard(sub, model, 1, thanks), headingOpacity: 0 };
+    },
+    // "Asked when the composer of the Great Mass in C minor died, Qwen3-8B silently picks the wrong composer,
+    // Beethoven."
+    prompt(time) {
+        const cues = CUES.prompt;
+        const out = 1 - progress(time, 0, cues._out);
+        let svg = titleCard(1, 1, out);
+        svg += promptRow({ x: P2.x, y: P2.y, tokens: PROMPT, size: P2.size, gap: GAP,
+            reveal: progress(time, cues["prompt-in"], 1.6, (x) => x) });
+        svg += hiddenStep({
+            answer: progress(time, cues.answer, 1, (x) => x),
+            bubble: progress(time, cues.bubble, 1, (x) => x),
+            beethoven: progress(time, cues.beethoven, 1, (x) => x),
+            note: progress(time, cues.note, 0.5),
+        });
+        return { svg, headingOpacity: 1 - out };
+    },
+    // "The Jacobian lens shows Mozart in twenty-five readouts, and never the word Beethoven: only the fragment
+    // 'ethoven'."
+    grid(time) {
+        const cues = CUES.grid;
+        const move = progress(time, cues.move, 0.8, easeInOut);
+        let svg = hiddenStep({ answer: 1, bubble: 1, beethoven: 1, note: 1, opacity: 1 - progress(time, 0, cues._out) });
+        svg += promptRow({ x: lerp(P2.x, P3.x, move), y: lerp(P2.y, P3.y, move), tokens: PROMPT,
+            size: lerp(P2.size, P3.size, move), gap: GAP });
+        const rows = LAYERS.map((_, r) => progress(time, cues["cells-in"] + r * 0.04, 0.4));
+        const mozart = staggered(MOZART, time, cues.mozart, cues._mozartStagger);
+        const ethoven = staggered(ETHOVEN, time, cues.ethoven, cues._ethovenStagger);
+        svg += rowLabels(rows);
+        svg += cells({ rows, mozart, ethoven });
+        svg += tally({
+            caption: progress(time, cues["cells-in"], 0.6),
+            mozart: progress(time, cues.mozart, 0.5),
+            mozartCount: mozart.filter((amount) => amount >= 0.5).length,
+            beethoven: progress(time, cues.beethoven, 0.5),
+            ethoven: progress(time, cues.ethoven, 0.5),
+            ethovenCount: ethoven.filter((amount) => amount >= 0.5).length,
+        });
+        return { svg };
+    },
+    // "A token lens reads a hidden state as the next token it would become. Anything else stays out of view."
+    line(time) {
+        const cues = CUES.line;
+        const shrink = progress(time, cues.shrink, 0.8, easeInOut);
+        const fade = 1 - progress(time, 0, 0.4);
+        // The header, labels and tally leave; the cells shrink to the right and stay faint
+        let svg = promptRow({ x: P3.x, y: P3.y, tokens: PROMPT, size: P3.size, gap: GAP, opacity: fade });
+        svg += rowLabels(fade);
+        svg += tally({ caption: 1, mozart: 1, mozartCount: MOZART.length, beethoven: 1, ethoven: 1,
+            ethovenCount: ETHOVEN.length, opacity: fade });
+        const scale = lerp(1, 0.4, shrink);
+        const width = GRID.right - GRID.left;
+        const height = GRID.bottom - GRID.top;
+        const targetX = 1800 - width * 0.4;
+        const targetY = 540 - height * 0.4 / 2;
+        const tx = lerp(0, targetX - GRID.left * 0.4, shrink);
+        const ty = lerp(0, targetY - GRID.top * 0.4, shrink);
+        svg += `<g transform="translate(${tx},${ty}) scale(${scale})" opacity="${lerp(1, 0.35, shrink)}">`
+            + cells({ rows: LAYERS.map(() => 1), mozart: MOZART.map(() => 1), ethoven: ETHOVEN.map(() => 1) })
+            + "</g>";
+        // The statement, with "the next token" marked in the token lens's colour as it is said
+        const shown = progress(time, cues.statement, 0.7);
+        const rise = 14 * (1 - shown);
+        const mark = progress(time, cues["next-token"], 0.6, easeInOut);
+        const x = 140;
+        svg += text({ x, y: 470 + rise, text: "A token lens reads a hidden state", size: 64, weight: 600,
+            opacity: shown });
+        if (shown > 0.001) {
+            svg += `<text x="${x}" y="${556 + rise}" font-family="${fonts.sans}" font-size="64" font-weight="600" `
+                + `fill="${colors.text}" opacity="${shown}">as <tspan fill="${mix(colors.text, colors.second, mark)}" `
+                + `font-weight="700">the next token</tspan> it would become.</text>`;
+        }
+        const markX = x + measure("as ", 64, 600, fonts.sans);
+        const markW = measure("the next token", 64, 700, fonts.sans);
+        if (mark > 0.001) {
+            svg += `<line x1="${markX}" y1="${574 + rise}" x2="${markX + markW * mark}" y2="${574 + rise}" `
+                + `stroke="${colors.second}" stroke-width="5" stroke-linecap="round"/>`;
+        }
+        const sub = progress(time, cues.subline, 0.6);
+        svg += text({ x, y: 672 + 12 * (1 - sub), text: "Whatever never becomes a next token stays out of view.",
+            size: 38, color: colors.dim, opacity: sub });
+        return { svg };
+    },
+};
+
+/**
+ * The title card: "NeurJ", then its subtitle and the model line rising in (`subtitle` and `model`, 0 to 1), and the
+ * thanks line at the bottom (`thanks`), all faded by `opacity`.
+ */
+function titleCard(subtitle, model, opacity, thanks = 1) {
+    if (opacity <= 0.001) {
+        return "";
+    }
+    let svg = `<g opacity="${opacity}">`;
+    svg += text({ x: 960, y: 500, text: "NeurJ lens", size: 180, weight: 700, color: colors.accent, anchor: "middle" });
+    svg += text({ x: 960, y: 610 + 14 * (1 - subtitle), text: "reading a model through its own labelled neurons",
+        size: 50, anchor: "middle", opacity: subtitle });
+    svg += text({ x: 960, y: 690 + 10 * (1 - model), text: "Qwen3-8B · WorkspaceBench", size: 32, color: colors.dim,
+        anchor: "middle", opacity: model });
+    svg += text({ x: 960, y: 900, text: "thanks to Zach for bringing up a similar (if not the same) idea over dinner", size: 30,
+        color: colors.dim, anchor: "middle", opacity: thanks });
+    return svg + "</g>";
+}
+
+KIT.mount({ heading: "THE BLIND SPOT", beats: BEATS, cues: CUES, draw });
+</script>
+</body></html>
